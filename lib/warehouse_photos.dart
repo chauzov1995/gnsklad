@@ -30,6 +30,7 @@ class PhotoApi {
   static const ca = photo_config.warehousePhotoCa;
   static Future<Uint8List> request(String path,
       {File? file,
+      Map<String, Object?>? jsonBody,
       String? method,
       ContentType? contentType,
       int maxResponseBytes = 32 * 1024 * 1024,
@@ -49,7 +50,12 @@ class PhotoApi {
             await client.openUrl(method ?? (file == null ? 'GET' : 'PUT'), uri);
         req.followRedirects = false;
         req.headers.set('Authorization', 'Bearer $token');
-        if (file != null) {
+        if (jsonBody != null) {
+          final body = utf8.encode(jsonEncode(jsonBody));
+          req.headers.contentType = ContentType.json;
+          req.contentLength = body.length;
+          req.add(body);
+        } else if (file != null) {
           req.headers.contentType = contentType ?? ContentType.binary;
           req.contentLength = await file.length();
           await req.addStream(file.openRead());

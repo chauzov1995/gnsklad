@@ -15,6 +15,50 @@ class MainActivity: FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(messenger, "gnsklad/device-journal").setMethodCallHandler { call, result ->
+            if (call.method != "identity") {
+                result.notImplemented()
+            } else {
+                try {
+                    // Survives APK updates but is never cloned by Android Auto Backup.
+                    val file = android.util.AtomicFile(java.io.File(noBackupFilesDir, "journal-installation"))
+                    val id = try {
+                        file.readFully().toString(Charsets.UTF_8)
+                    } catch (_: java.io.FileNotFoundException) {
+                        val generated = java.util.UUID.randomUUID().toString()
+                        val stream = file.startWrite()
+                        try {
+                            stream.write(generated.toByteArray(Charsets.UTF_8))
+                            file.finishWrite(stream)
+                        } catch (e: Exception) {
+                            file.failWrite(stream)
+                            throw e
+                        }
+                        generated
+                    }
+                    require(java.util.UUID.fromString(id).toString() == id)
+                    result.success(mapOf("installation" to id, "model" to Build.MODEL))
+                } catch (_: Exception) {
+                    result.error("journal_identity", "Не удалось прочитать ID установки", null)
+                }
+            }
+        }
+        MethodChannel(messenger, "gnsklad/supplier-pdf",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+            .setMethodCallHandler { call, result ->
+                if (call.method == "renderPage") {
+                    try {
+                        val path = requireNotNull(call.argument<String>("path"))
+                        val index = requireNotNull(call.argument<Int>("page"))
+                        result.success(renderSupplierPdfPage(filesDir, path, index))
+                    } catch (e: Exception) {
+                        result.error("pdf_read_error", "Не удалось прочитать страницу PDF", null)
+                    }
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gnsklad/updates")
             .setMethodCallHandler { call, result ->
                 try {

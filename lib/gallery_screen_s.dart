@@ -4,6 +4,7 @@ import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'main.dart';
 import 'supplier_documents.dart';
+import 'supplier_pdf_view.dart';
 import 'warehouse_photos.dart';
 
 String supplierDateLabel(String date) {
@@ -20,13 +21,28 @@ Future<void> openSupplierPdf(BuildContext context,
     final bytes = job != null
         ? await job.pdf.readAsBytes()
         : await SupplierApi.read(supplierId!, name!);
-    final file = File(
-        '${dir.path}/${job != null ? '${job.id}.pdf' : '${supplierId}_$name'}');
+    final filename = job != null ? '${job.id}.pdf' : '${supplierId}_$name';
+    if (filename.contains('/') || filename.contains('\\')) {
+      throw const PhotoProblem('В архиве указано некорректное имя документа.');
+    }
+    final file = File('${dir.path}/$filename');
     await file.writeAsBytes(bytes, flush: true);
+    if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
     final result = await OpenFilex.open(file.path, type: 'application/pdf');
+    if (result.type == ResultType.noAppToOpen && Platform.isAndroid) {
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+          builder: (_) => SupplierPdfView(
+                path: file.path,
+                title:
+                    job == null ? name! : '${supplierDateLabel(job.date)}.pdf',
+              )));
+      return;
+    }
     if (result.type != ResultType.done) {
-      throw const PhotoProblem(
-          'Установите приложение для просмотра PDF и попробуйте ещё раз.');
+      throw const PhotoProblem('Не удалось открыть PDF на устройстве.');
     }
   } catch (e) {
     if (context.mounted) {

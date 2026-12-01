@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gnsklad/warehouse_photos.dart';
+import 'package:gnsklad/device_journal.dart';
 
 void main() {
   late Directory tmp;
@@ -150,6 +151,19 @@ void main() {
     });
     service.stderr.drain<void>();
     await ready.future.timeout(const Duration(seconds: 10));
+    final deviceEvent = {
+      'installation': '05000000-0000-4000-8000-000000000001',
+      'seq': 1,
+      'kind': 'login',
+      'login': 'Тест',
+      'model': 'Fixture',
+      'version': '1.0.29',
+      'build': 29,
+      'occurredAt': 1700000000000,
+    };
+    final expectedAck = {'installation': deviceEvent['installation'], 'seq': 1};
+    expect(await DeviceJournal.sendEvent(deviceEvent), expectedAck);
+    expect(await DeviceJournal.sendEvent(deviceEvent), expectedAck);
     final q = WarehouseQueue(Directory('${tmp.path}/queue'));
     await q.recover();
     final j = await q.stage('12345', 1, source,

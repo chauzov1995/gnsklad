@@ -143,7 +143,6 @@ class SupplierQueue extends ChangeNotifier {
         jsonDecode(await File('${dir.path}/meta.json').readAsString()));
     if (m['type'] != 'supplier-pdf' ||
         m['supplierId'] is! int ||
-        m['supplierId'] == 0 ||
         m['supplierName'] is! String ||
         m['created'] is! int ||
         !RegExp(r'^[0-9a-f]{32}$').hasMatch(m['id'].toString()) ||
@@ -245,7 +244,7 @@ class SupplierQueue extends ChangeNotifier {
   Future<SupplierJob> enqueue(List<File> pages, int supplierId,
       String supplierName, DateTime selectedDate) async {
     final date = documentDate(selectedDate);
-    if (supplierId == 0 || !validDocumentDate(date)) {
+    if (!validDocumentDate(date)) {
       throw const PhotoProblem('Проверьте поставщика и дату');
     }
     final expected = await drafts(supplierId).resolveSymbolicLinks();
@@ -326,7 +325,6 @@ class SupplierQueue extends ChangeNotifier {
     if (list.isEmpty ||
         list.any((s) =>
             s['id'] is! int ||
-            s['id'] == 0 ||
             !ids.add(s['id']) ||
             s['name'] is! String ||
             s['inn'] is! String ||

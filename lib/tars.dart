@@ -1,14 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:gnsklad/tehhclass.dart';
-import 'package:vibration/vibration.dart';
-import 'package:vibration/vibration_presets.dart';
-
-import 'package:volume_controller/volume_controller.dart';
 
 // Scanner payloads are never logged. Both native scanner transports share this parser.
 int? taraBarcode(String value) {
@@ -29,26 +24,37 @@ class tars extends StatefulWidget {
   final int userId;
   final Stream<String>? scans;
   final Future<Map<int, String>> Function()? loadCatalog;
+  final Future<http.Response> Function(Uri)? sendAssignment;
   const tars(
       {super.key,
       this.active = true,
       this.userId = 0,
       this.scans,
-      this.loadCatalog});
+      this.loadCatalog,
+      this.sendAssignment});
   @override
   State<tars> createState() => _TarsState();
 }
 
 class _TarsState extends State<tars>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  String countasdasd = '', zakazid = '', nakleyka = '';
-  late Animation<Color?> animation;
-  late AnimationController _controller;
-  Map<int, String> spiss = {};
+  static const _idleLimit = Duration(seconds: 60);
+  static const _scanEchoWindow = Duration(milliseconds: 500);
+  Timer? _idleTimer;
+  Timer? _echoTimer;
+  int? _lastScan, _taraId, _waitingBarcode;
+  int _selection = 0, _session = 0;
+  String? _order, _label, _prompt, _assignmentReceipt;
+  bool _scanning = false;
+  Future<void> _writes = Future.value();
+  final _pending = <(int, int)>{};
+  final _writeIssues = <String>{};
+  late final AnimationController _receiptHighlight;
+  Map<int, String> _catalog = {};
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _retry;
-  bool _ready = false, _loading = false, _resumed = true, _processing = false;
-  int _request = 0, statuss = 0;
+  bool _ready = false, _loading = false, _resumed = true;
+  int _request = 0;
   String? _catalogMessage;
   bool get _active =>
       mounted &&
@@ -60,13 +66,8 @@ class _TarsState extends State<tars>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _controller =
-        AnimationController(vsync: this, duration: const Duration(seconds: 6));
-    animation = ColorTween(begin: Colors.greenAccent, end: Colors.white)
-        .animate(_controller)
-      ..addListener(() {
-        if (mounted) setState(() {});
-      });
+    _receiptHighlight = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 1100), value: 1);
     // Subscribe synchronously, before any HTTP request. IndexedStack keeps this
     // state alive while hidden, so navigation/lifecycle must explicitly gate it.
     if (widget.scans != null) {
@@ -81,14 +82,10 @@ class _TarsState extends State<tars>
       _subscriptions.add(
           tehhclass.dw.onScanResult.listen((event) => _onScan(event.data)));
       _subscriptions.add(tehhclass.dw.onScannerStatus.listen((event) {
-        if (!_active || !_ready || _processing) return;
-        setState(() {
-          if (event.status.index == 1) {
-            statuss = 1;
-          } else if (event.status.index == 0 && statuss == 1) {
-            statuss = countasdasd.isEmpty ? 0 : 3;
-          }
-        });
+        if (!_active || !_ready) return;
+        if (event.status.index == 1 || event.status.index == 0) {
+          setState(() => _scanning = event.status.index == 1);
+        }
       }));
     }
     _retry = Timer.periodic(const Duration(seconds: 10), (_) {
@@ -104,18 +101,26 @@ class _TarsState extends State<tars>
       ++_request;
       _loading = false;
       _ready = false;
-      spiss = {};
-      countasdasd = '';
-      zakazid = '';
-      nakleyka = '';
-      statuss = 0;
+      _catalog = {};
+      _writeIssues.clear();
+    }
+    if (widget.userId != oldWidget.userId ||
+        (oldWidget.active && !widget.active)) {
+      _endSession();
     }
     if (widget.active && !_ready) _load();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) == false) _endSession();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _resumed = state == AppLifecycleState.resumed;
+    if (!_resumed && mounted) setState(_endSession);
     if (_resumed && widget.active && !_ready) _load();
   }
 
@@ -156,7 +161,7 @@ class _TarsState extends State<tars>
       final catalog = await (widget.loadCatalog ?? _fetchCatalog)();
       if (!mounted || request != _request) return;
       setState(() {
-        spiss = catalog;
+        _catalog = catalog;
         _ready = true;
       });
     } catch (_) {
@@ -168,186 +173,290 @@ class _TarsState extends State<tars>
     }
   }
 
-  Future<void> _onScan(String value) async {
-    if (!_active || _processing) return;
+  void _endSession() {
+    ++_session;
+    _clearSelection();
+  }
+
+  void _clearSelection() {
+    _receiptHighlight.value = 1;
+    _idleTimer?.cancel();
+    _echoTimer?.cancel();
+    _lastScan = null;
+    ++_selection;
+    _taraId = null;
+    _waitingBarcode = null;
+    _order = null;
+    _label = null;
+    _assignmentReceipt = null;
+    _prompt = null;
+    _scanning = false;
+  }
+
+  void _restartIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = Timer(_idleLimit, () {
+      setState(() {
+        final package = _waitingBarcode;
+        _endSession();
+        _prompt = package == null
+            ? 'Минута без сканов. Отсканируйте тару или упаковку.'
+            : 'Минута без сканов. Упаковка $package не назначена. Отсканируйте её заново.';
+      });
+    });
+  }
+
+  void _onScan(String value) {
+    if (!_active) return;
     final code = taraBarcode(value);
     if (code == null) return;
     if (!_ready) {
       _load();
       return;
     }
-    _processing = true;
-    try {
-      if (statuss == 1) setState(() => statuss = 2);
-      await findtara(code);
-    } catch (_) {
-      if (mounted) {
-        setState(() => statuss = countasdasd.isEmpty ? 0 : 3);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text(
-                'Результат операции не подтверждён. Проверьте его перед повторным сканированием.')));
-      }
-    } finally {
-      _processing = false;
-    }
+    if (code == _lastScan) return;
+    _handleBarcode(code);
+    // In particular, a second delivery of the closing container scan must
+    // not select that container for the next package.
+    _lastScan = code;
+    _echoTimer?.cancel();
+    _echoTimer = Timer(_scanEchoWindow, () => _lastScan = null);
   }
 
-  bool flag_vibral_det_v_taru = false;
-  Future<void> findtara(int sh_curr) async {
-    // int sh_curr = 1530000101;
-    // int sh_curr = 12519856;
-    if ((sh_curr > 1500000000) && (sh_curr < 1600000000)) {
-      //если тара
-      setState(() {
-        countasdasd = '';
-        zakazid = '';
-        nakleyka = '';
-      });
-      res_DetalKode = sh_curr - 1500000000;
-      if (spiss[res_DetalKode] == null) {
-        countasdasd = "нет тары";
+  void _handleBarcode(int code) {
+    final waiting = _waitingBarcode;
+    if (code > 1500000000) {
+      final id = code - 1500000000;
+      if (!_catalog.containsKey(id)) {
+        setState(() {
+          if (waiting == null) {
+            _clearSelection();
+          } else {
+            _restartIdleTimer();
+          }
+          _prompt = 'Тара не найдена. Отсканируйте штрихкод другой тары.';
+        });
+      } else if (waiting != null) {
+        _clearSelection();
+        _queueAssignment(waiting, id, singlePackage: true);
       } else {
-        countasdasd = "${spiss[res_DetalKode]}";
+        setState(() {
+          _clearSelection();
+          _taraId = id;
+          _restartIdleTimer();
+        });
       }
-      statuss = 3;
-      flag_vibral_det_v_taru = false;
-      setState(() {});
-    } else if ((sh_curr > 12000000) && (sh_curr < 99000000)) {
-      // если деталь
-      if (flag_vibral_det_v_taru) {
-        statuss = 3;
-
-        setState(() {});
-        //   playErrorSound();
-        _controller.reset();
-        _controller.forward();
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Сначала снова отсканируй тару',
-              style: TextStyle(color: Colors.white), // белый текст
-            ),
-            backgroundColor: Colors.red, // красный фон
-            behavior: SnackBarBehavior
-                .floating, // можно добавить чтобы "висел" над контентом
-            duration: Duration(seconds: 2),
-          ),
-        );
-
-        return;
-      }
-      if (countasdasd == '' || countasdasd == "нет тары") return;
-      setState(() {
-        zakazid = '';
-        nakleyka = '';
-      });
-
-      int idmagazupak = sh_curr - 12000000;
-      var response = await http.get(Uri.parse(
-          'http://172.16.4.104:3000/setmtara?id=${idmagazupak}&mtaraid=${res_DetalKode}&nik=${tehhclass.user_nik}&pass=${tehhclass.user_pass}'));
-      if (!mounted) return;
-      var otvet = json.decode(response.body);
-      zakazid = otvet[0]['MAGAZINE_ID'].toString();
-      nakleyka = otvet[0]['CONCATENATION'].toString();
-      _controller.reset();
-      _controller.forward();
-      statuss = 3;
-      flag_vibral_det_v_taru = true;
-      setState(() {});
+      return;
     }
+
+    final taraId = _taraId;
+    if (taraId != null) {
+      _queueAssignment(code, taraId);
+      return;
+    }
+    setState(() {
+      if (waiting == null) {
+        _clearSelection();
+        _waitingBarcode = code;
+      }
+      _scanning = false;
+      _prompt = waiting != null && waiting != code
+          ? 'Сначала назначьте тару для упаковки $waiting или нажмите «Отмена».'
+          : null;
+      _restartIdleTimer();
+    });
   }
 
-  AudioPlayer? _audioPlayer;
+  void _queueAssignment(int barcode, int taraId, {bool singlePackage = false}) {
+    final packageId = barcode - 12000000;
+    final selection = _selection;
+    final session = _session;
+    final key = (selection, packageId);
+    if (!_pending.add(key)) return;
+    if (!singlePackage) _restartIdleTimer();
+    setState(() => _scanning = false);
 
-  Future<void> playErrorSound() async {
-    try {
-      VolumeController.instance.showSystemUI = false;
-      //    double volume = await VolumeController.instance.getVolume();
-      await VolumeController.instance.setVolume(1);
-
-      Vibration.vibrate(preset: VibrationPreset.doubleBuzz);
-
-      await (_audioPlayer ??= AudioPlayer())
-          .play(AssetSource('sounds/error-126627.mp3'));
-
-      //   await VolumeController.instance.setVolume(volume);
-    } catch (e) {
-      print('Ошибка воспроизведения звука: $e');
-    }
+    // Capture the destination and login before waiting for earlier writes.
+    final uri = Uri.http('172.16.4.104:3000', '/setmtara', {
+      'id': packageId.toString(),
+      'mtaraid': taraId.toString(),
+      'nik': tehhclass.user_nik,
+      'pass': tehhclass.user_pass,
+    });
+    final send = widget.sendAssignment ?? http.get;
+    final catalogRequest = _request;
+    final taraName = _catalog[taraId]!;
+    _writes = _writes.then((_) async {
+      try {
+        final response = await send(uri).timeout(const Duration(seconds: 15));
+        if (response.statusCode != 200) throw const FormatException();
+        final rows = jsonDecode(response.body);
+        if (rows is! List || rows.length != 1) throw const FormatException();
+        final row = rows.single;
+        if (row is! Map ||
+            row['ID'] != packageId ||
+            row['MAGAZINE_ID'] == null ||
+            row['CONCATENATION'] == null) {
+          throw const FormatException();
+        }
+        if (mounted &&
+            (singlePackage ? session == _session : selection == _selection)) {
+          _assignmentReceipt = singlePackage
+              ? 'Упаковка $barcode → тара «$taraName». Ответ сервера получен.'
+              : null;
+          _order = row['MAGAZINE_ID'].toString();
+          _label = row['CONCATENATION'].toString();
+          if (MediaQuery.disableAnimationsOf(context)) {
+            _receiptHighlight.value = 1;
+          } else {
+            _receiptHighlight.forward(from: 0);
+          }
+        }
+      } catch (_) {
+        if (mounted && catalogRequest == _request) {
+          _writeIssues.add('Проверьте упаковку $barcode в таре «$taraName». '
+              'Сервер не подтвердил привязку.');
+        }
+      } finally {
+        _pending.remove(key);
+        if (mounted) setState(() {});
+      }
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _retry?.cancel();
+    _idleTimer?.cancel();
+    _echoTimer?.cancel();
     for (final subscription in _subscriptions) {
       subscription.cancel();
     }
-    _audioPlayer?.dispose();
-    _controller.dispose();
-
+    _receiptHighlight.dispose();
     super.dispose();
   }
 
-  int res_DetalKode = 0;
+  @override
+  Widget build(BuildContext context) {
+    final taraName = _catalog[_taraId];
+    final page = Scaffold(
+      backgroundColor: Colors.transparent,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        title: const Text('Тары'),
+      ),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!_ready)
+                Text(_catalogMessage ?? 'Загрузка справочника тар…')
+              else if (_waitingBarcode != null) ...[
+                Text('Упаковка $_waitingBarcode',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        fontSize: 32, fontWeight: FontWeight.bold)),
+                Text(_prompt ?? 'Теперь отсканируйте тару',
+                    textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                    onPressed: () => setState(_endSession),
+                    child: const Text('Отмена')),
+              ] else if (taraName == null)
+                Text(
+                    _prompt ??
+                        (_scanning
+                            ? 'Сканирую…'
+                            : 'Отсканируйте тару или упаковку'),
+                    textAlign: TextAlign.center)
+              else ...[
+                const Text('Выбранная тара'),
+                Text(taraName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        fontSize: 56, fontWeight: FontWeight.bold)),
+                Text(_scanning ? 'Сканирую…' : 'Сканируйте упаковки'),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                    onPressed: () => setState(_endSession),
+                    child: const Text('Завершить')),
+              ],
+              if (_pending.isNotEmpty)
+                Text('Ожидают ответа сервера: ${_pending.length}'),
+              if (_order != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: _AssignmentReceipt(
+                    message: _assignmentReceipt ?? 'Последний ответ сервера',
+                    order: _order!,
+                    label: _label!,
+                  ),
+                ),
+              for (final issue in _writeIssues)
+                ListTile(
+                    title: Text(issue),
+                    trailing: IconButton(
+                        tooltip: 'Скрыть сообщение',
+                        icon: const Icon(Icons.close),
+                        onPressed: () =>
+                            setState(() => _writeIssues.remove(issue)))),
+            ],
+          ),
+        ),
+      ),
+    );
+    final background = Theme.of(context).scaffoldBackgroundColor;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    return AnimatedBuilder(
+      animation: _receiptHighlight,
+      child: page,
+      builder: (context, child) {
+        final t = _receiptHighlight.value;
+        final strength = t < 0.15
+            ? Curves.easeOut.transform(t / 0.15)
+            : 1 - Curves.easeInOut.transform((t - 0.15) / 0.85);
+        return ColoredBox(
+          color: reduceMotion
+              ? background
+              : Color.lerp(background, const Color(0xFF9EE2B5), strength)!,
+          child: child,
+        );
+      },
+    );
+  }
+}
+
+class _AssignmentReceipt extends StatelessWidget {
+  const _AssignmentReceipt({
+    required this.message,
+    required this.order,
+    required this.label,
+  });
+
+  final String message, order, label;
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-        appBar: AppBar(
-          title: Text("Тары"),
-        ),
-        body: Center(
-            child: !_ready
-                ? Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(_catalogMessage ?? 'Загрузка справочника тар…'))
-                : statuss == 0
-                    ? Text("Отсканируй штрихкод тары")
-                    : statuss != 3
-                        ? Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              CircularProgressIndicator(),
-                              Text("Сканирую...")
-                            ],
-                          )
-                        : AnimatedContainer(
-                            color: zakazid == ''
-                                ? Colors.transparent
-                                : animation.value,
-                            width: double.infinity,
-                            duration: Duration(milliseconds: 4),
-                            child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    countasdasd,
-                                    style: TextStyle(fontSize: 68),
-                                  ),
-                                  countasdasd == '' || zakazid == ""
-                                      ? Container()
-                                      : Column(
-                                          children: [
-                                            SizedBox(
-                                              height: 10,
-                                            ),
-                                            Text(
-                                              "Заказ",
-                                              style: TextStyle(fontSize: 24),
-                                            ),
-                                            Text(
-                                              "${zakazid}",
-                                              style: TextStyle(fontSize: 36),
-                                            ),
-                                            Text(
-                                              "${nakleyka}",
-                                              style: TextStyle(
-                                                  fontSize: 106,
-                                                  fontWeight: FontWeight.w600),
-                                            ),
-                                          ],
-                                        )
-                                ]))));
+    const ink = Color(0xFF153E30);
+    return Column(children: [
+      Text(message,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Color(0xFF365C49))),
+      const SizedBox(height: 4),
+      Text('Заказ $order',
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 32, color: ink)),
+      FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(label,
+            maxLines: 1,
+            style: const TextStyle(
+                fontSize: 80, fontWeight: FontWeight.w600, color: ink)),
+      ),
+    ]);
   }
 }

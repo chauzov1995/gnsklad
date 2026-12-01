@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'navigation_settings.dart';
+import 'device_journal.dart';
 
 import 'package:gnsklad/tehhclass.dart';
 import 'package:gnsklad/gn_api_config.dart';
@@ -40,6 +41,59 @@ class _profileState extends State<profile> {
   }
 
   String errtext = '';
+  bool _signingIn = false;
+
+  Future<void> _login() async {
+    if (_signingIn) return;
+    setState(() {
+      _signingIn = true;
+      errtext = '';
+    });
+    try {
+      final response = await http.get(
+        Uri.parse(apiUrl).replace(queryParameters: {
+          'endpoint': 'getuser',
+          'nik': _controllert.text,
+        }),
+        headers: {'X-GN-Api-Key': apiKey},
+      );
+      if (response.statusCode != 200) throw const FormatException();
+      final users = jsonDecode(response.body) as List;
+      if (!mounted) return;
+      if (users.isEmpty) {
+        setState(() => errtext = 'Пользователь не найден');
+        return;
+      }
+      final user = users.first as Map<String, dynamic>;
+      final login = user['NIK'] as String;
+      await tehhclass.database.transaction((txn) async {
+        await txn.insert('Users', {
+          for (final key in [
+            'ID',
+            'NIK',
+            'USERGROUP',
+            'FIO',
+            'MUSERGROUPID',
+            'USERPASSWORD'
+          ])
+            key: user[key],
+        });
+        await DeviceJournal.current?.record(txn, 'login', login);
+      });
+      tehhclass.user_nik = login;
+      tehhclass.user_id = user['ID'];
+      tehhclass.FIO = user['FIO'];
+      tehhclass.user_pass = user['USERPASSWORD'];
+      if (mounted) widget.onUserChanged?.call();
+    } catch (_) {
+      if (mounted) {
+        setState(
+            () => errtext = 'Не удалось выполнить вход. Повторите попытку.');
+      }
+    } finally {
+      if (mounted) setState(() => _signingIn = false);
+    }
+  }
 
   Color getRandomDarkColor() {
     final random = Random();
@@ -105,16 +159,25 @@ class _profileState extends State<profile> {
             IconButton(
               icon: const Icon(Icons.logout, color: Colors.black),
               tooltip: 'Выход',
-              onPressed: () async {
-                await tehhclass.database.rawDelete('DELETE FROM Users');
-                if (!mounted) return;
-                tehhclass.user_id = 0;
-                tehhclass.user_nik = '';
-                tehhclass.user_pass = '';
-                tehhclass.FIO = '';
-                setState(() {});
-                widget.onUserChanged?.call();
-              },
+              onPressed: _signingIn
+                  ? null
+                  : () async {
+                      final login = tehhclass.user_nik;
+                      await tehhclass.database.transaction((txn) async {
+                        final removed = await txn.delete('Users');
+                        if (removed > 0 && login.isNotEmpty) {
+                          await DeviceJournal.current
+                              ?.record(txn, 'logout', login);
+                        }
+                      });
+                      if (!mounted) return;
+                      tehhclass.user_id = 0;
+                      tehhclass.user_nik = '';
+                      tehhclass.user_pass = '';
+                      tehhclass.FIO = '';
+                      setState(() {});
+                      widget.onUserChanged?.call();
+                    },
             ),
           ],
         ),
@@ -153,41 +216,7 @@ class _profileState extends State<profile> {
                       actions: <Widget>[
                         TextButton(
                           child: const Text('ВХОД'),
-                          onPressed: () async {
-                            setState(() {
-                              errtext = '';
-                            });
-                            var response = await http.get(
-                              Uri.parse(apiUrl).replace(queryParameters: {
-                                'endpoint': 'getuser',
-                                'nik': _controllert.text,
-                              }),
-                              headers: {'X-GN-Api-Key': apiKey},
-                            );
-
-                            print('23223');
-                            var otvets = json.decode(response.body);
-                            print(otvets.length);
-                            if (otvets.length == 0) {
-                              setState(() {
-                                errtext = "Пользователь не найден";
-                              });
-                            } else {
-                              var otvet = otvets[0];
-                              await tehhclass.database.rawInsert(
-                                  'insert into Users(ID, NIK, USERGROUP, FIO, MUSERGROUPID, USERPASSWORD) VALUES (${otvet['ID']}, "${otvet['NIK']}", ${otvet['USERGROUP']}, "${otvet['FIO']}", ${otvet['MUSERGROUPID']}, "${otvet['USERPASSWORD']}" ) ');
-
-                              tehhclass.user_nik = otvet['NIK'];
-                              tehhclass.user_id = otvet['ID'];
-                              tehhclass.FIO = otvet['FIO'];
-                              tehhclass.user_pass = otvet['USERPASSWORD'];
-                              if (!mounted) return;
-                              setState(() {});
-                              widget.onUserChanged?.call();
-                              //countasdasd = "${otvet['taraName']}";
-                            }
-                            // tehhclass.
-                          },
+                          onPressed: _signingIn ? null : _login,
                         ),
                       ],
                     )

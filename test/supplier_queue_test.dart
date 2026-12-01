@@ -42,24 +42,23 @@ void main() {
       throw TimeoutException('lost reply');
     });
     await q.recover();
-    final a = await q.capture(-1000001, source),
-        b = await q.capture(-1000001, source);
-    final j = await q.enqueue(
-        [a, b], -1000001, 'Тестовый поставщик 1', DateTime(2026, 11, 3));
+    final a = await q.capture(0, source), b = await q.capture(0, source);
+    final j =
+        await q.enqueue([a, b], 0, 'УНИВЕРСАЛЬНЫЙ', DateTime(2026, 11, 3));
     expect(j.pages.length, 2);
     expect(j.date, '2026-11-03');
     expect(utf8.decode((await j.pdf.readAsBytes()).take(8).toList()),
         startsWith('%PDF-'));
     await q.drain();
     expect(await j.pdf.exists(), true);
-    expect(await q.draftPages(-1000001), isEmpty);
+    expect(await q.draftPages(0), isEmpty);
     final restarted = ControlledQueue(root, deliver: (j) async {
       seen.add(j.id);
     });
     await restarted.recover();
     final restored = (await restarted.jobs()).single;
     expect(restored.hash, j.hash);
-    expect(restored.supplierId, -1000001);
+    expect(restored.supplierId, 0);
     await restored.record({});
     await restarted.drain();
     expect(seen, [j.id, j.id]);
@@ -116,6 +115,7 @@ void main() {
       'offline directory cache survives failed refresh, rejects conflicting IDs',
       () async {
     final rows = [
+      {'id': 0, 'name': 'УНИВЕРСАЛЬНЫЙ', 'cod': '0', 'inn': ''},
       {'id': 42, 'name': 'Поставщик', 'cod': '42', 'inn': ''}
     ];
     final root = Directory('${tmp.path}/q');
@@ -202,8 +202,9 @@ void main() {
     expect(await File('${folder.path}/${files.single['name']}').readAsBytes(),
         bytes);
     await File('${folder.path}/01.02.2020_123.pdf').writeAsBytes(bytes);
-    expect((await SupplierApi.documents(sid)).length, 2);
-    expect(await SupplierApi.read(sid, '01.02.2020_123.pdf'), bytes);
+    expect((await SupplierApi.documents(sid)).length, 1);
+    await expectLater(SupplierApi.read(sid, '01.02.2020_123.pdf'),
+        throwsA(isA<PhotoProblem>()));
     await q.drain();
     expect(await q.jobs(), isEmpty);
     q.dispose();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
@@ -11,6 +12,7 @@ import 'package:gnsklad/tehhclass.dart';
 import 'package:gnsklad/update_service.dart';
 
 import 'brak.dart';
+import 'device_journal.dart';
 import 'defect_photos.dart';
 import 'supplier_documents.dart';
 import 'warehouse_photos.dart';
@@ -25,6 +27,7 @@ void main() async {
   // Obtain a list of the available cameras on the device.
   _cameras = await availableCameras();
   tehhclass.database = await tehhclass.initbd(); //инициализируем бд
+  await DeviceJournal.start(tehhclass.database);
   await WarehouseQueue.start();
   await DefectPhotos.start();
   await SupplierQueue.start();
@@ -77,6 +80,17 @@ class MyHomePage extends StatefulWidget {
 
 class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   final UpdateService updateService = UpdateService();
+  Timer? _journalRetry;
+
+  void _syncJournal() {
+    final journal = DeviceJournal.current;
+    if (journal != null) {
+      unawaited(journal.flush());
+    } else {
+      unawaited(DeviceJournal.start(tehhclass.database));
+    }
+  }
+
   List<int> _sections = List.of(NavigationPreferences.defaults);
   int _preferencesRequest = 0;
 
@@ -106,6 +120,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   void _onUserChanged() {
+    _syncJournal();
     setState(() {
       tehhclass.selectedIndex = 4;
       _sections = List.of(NavigationPreferences.defaults);
@@ -135,6 +150,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _journalRetry =
+        Timer.periodic(const Duration(minutes: 1), (_) => _syncJournal());
     firstinit();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) updateService.checkForUpdate(context);
@@ -161,6 +178,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _journalRetry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     tehhclass.receiver.stop();
     super.dispose();
@@ -169,6 +187,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
+      _syncJournal();
       WarehouseQueue.instance.kick();
       DefectPhotos.queue.kick();
       SupplierQueue.instance.kick();
