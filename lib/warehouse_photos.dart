@@ -6,10 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
-import 'warehouse_photo_config.local.dart' as photo_config;
-
-// Bypass the legacy global permissive TLS override.
-class _Strict extends HttpOverrides {}
+import 'factory_api.dart';
 
 class PhotoProblem implements Exception {
   final String message;
@@ -24,108 +21,80 @@ class PhotoCancelled implements Exception {
 }
 
 class PhotoApi {
-  static const base = String.fromEnvironment('PHOTO_BASE',
-      defaultValue: photo_config.warehousePhotoBase);
-  static const token = photo_config.warehousePhotoToken;
-  static const ca = photo_config.warehousePhotoCa;
+  @visibleForTesting
+  static var transport = FactoryApi.request;
   static Future<Uint8List> request(String path,
       {File? file,
+      int? owner,
       Map<String, Object?>? jsonBody,
       String? method,
       ContentType? contentType,
       int maxResponseBytes = 32 * 1024 * 1024,
       Duration deadline = const Duration(seconds: 55)}) async {
-    final uri = Uri.parse('$base$path');
-    if (token.length < 32 || uri.scheme != 'https') {
-      throw const PhotoProblem('Не настроен защищённый доступ к фотосервису');
+    if (owner != null && owner != FactoryApi.actor) {
+      throw const PhotoProblem(
+          'Снимок ожидает входа сотрудника, который его сделал.');
     }
-    final context = SecurityContext(withTrustedRoots: true);
-    if (ca.isNotEmpty) context.setTrustedCertificatesBytes(base64Decode(ca));
-    final client = _Strict().createHttpClient(context);
-    client.findProxy = (_) => 'DIRECT';
-    client.connectionTimeout = const Duration(seconds: 5);
-    try {
-      return await (() async {
-        final req =
-            await client.openUrl(method ?? (file == null ? 'GET' : 'PUT'), uri);
-        req.followRedirects = false;
-        req.headers.set('Authorization', 'Bearer $token');
-        if (jsonBody != null) {
-          final body = utf8.encode(jsonEncode(jsonBody));
-          req.headers.contentType = ContentType.json;
-          req.contentLength = body.length;
-          req.add(body);
-        } else if (file != null) {
-          req.headers.contentType = contentType ?? ContentType.binary;
-          req.contentLength = await file.length();
-          await req.addStream(file.openRead());
-        }
-        final res = await req.close();
-        final b = BytesBuilder(copy: false);
-        await for (final chunk in res) {
-          b.add(chunk);
-          if (b.length > maxResponseBytes) {
-            throw const PhotoProblem('Ответ слишком большой');
-          }
-        }
-        final bytes = b.takeBytes();
-        if (res.statusCode == 410 && file != null) {
-          final r = jsonDecode(utf8.decode(bytes));
-          if (r is Map &&
-              r['error'] == 'photo_deleted' &&
-              r['order'] is String &&
-              r['name'] is String) {
-            throw PhotoCancelled(r['order'], r['name']);
-          }
-        }
-        if (res.statusCode != 200 && res.statusCode != 201) {
-          String code = '';
-          try {
-            code = jsonDecode(utf8.decode(bytes))['error'] as String;
-          } catch (_) {}
-          if (code == 'photo_too_old') {
-            throw const PhotoProblem(
-                'Удалить фото можно только в течение 24 часов после съёмки.');
-          }
-          if (code == 'photo_date_unknown') {
-            throw const PhotoProblem(
-                'У этого фото не сохранена дата съёмки, поэтому удалить его нельзя.');
-          }
-          const reasons = {
-            'defect_delete_denied':
-                'Для удаления этого фото брака нужно отдельное разрешение.',
-            'supplier_catalog_unavailable':
-                'справочник поставщиков ещё не подключён на фабрике',
-            'supplier_catalog_unverified':
-                'справочник поставщиков не подтверждён',
-            'ambiguous_supplier_catalog':
-                'совпадают папки разных поставщиков, требуется проверка справочника',
-            'supplier_not_found': 'поставщик отсутствует в справочнике фабрики',
-            'supplier_folder_changed':
-                'папка поставщика изменилась, требуется проверка',
-            'invalid_pdf': 'PDF повреждён или не поддерживается',
-            'invalid_document_metadata':
-                'неверная дата или идентификатор документа',
-            'ambiguous_order': 'несколько папок заказа',
-            'order_missing': 'нет папки заказа',
-            'storage_unavailable': 'хранилище недоступно',
-            'invalid_image': 'неподдерживаемое изображение',
-            'file_conflict': 'конфликт архивной копии',
-            'id_conflict': 'конфликт идентификатора',
-            'order_moved': 'папка заказа перемещена',
-            'upload_busy': 'снимок ещё обрабатывается, повторите удаление',
-            'not_found': 'снимок не найден',
-            'too_large': 'слишком большой файл'
-          };
-          throw PhotoProblem(
-              'HTTP ${res.statusCode}: ${reasons[code] ?? 'нет подтверждения'}');
-        }
-        return bytes;
-      })()
-          .timeout(deadline);
-    } finally {
-      client.close(force: true);
+    final res = await transport(path,
+        method: method ?? (file == null ? 'GET' : 'PUT'),
+        expectedToken: FactoryApi.sessionToken,
+        file: file,
+        jsonBody: jsonBody,
+        contentType: contentType,
+        limit: maxResponseBytes,
+        deadline: deadline);
+    final bytes = res.bodyBytes;
+    if (res.statusCode == 410 && file != null) {
+      final r = jsonDecode(utf8.decode(bytes));
+      if (r is Map &&
+          r['error'] == 'photo_deleted' &&
+          r['order'] is String &&
+          r['name'] is String) {
+        throw PhotoCancelled(r['order'], r['name']);
+      }
     }
+    if (res.statusCode != 200 && res.statusCode != 201) {
+      String code = '';
+      try {
+        code = jsonDecode(utf8.decode(bytes))['error'] as String;
+      } catch (_) {}
+      if (code == 'photo_too_old') {
+        throw const PhotoProblem(
+            'Удалить фото можно только в течение 24 часов после съёмки.');
+      }
+      if (code == 'photo_date_unknown') {
+        throw const PhotoProblem(
+            'У этого фото не сохранена дата съёмки, поэтому удалить его нельзя.');
+      }
+      const reasons = {
+        'defect_delete_denied':
+            'Для удаления этого фото брака нужно отдельное разрешение.',
+        'supplier_catalog_unavailable':
+            'справочник поставщиков ещё не подключён на фабрике',
+        'supplier_catalog_unverified': 'справочник поставщиков не подтверждён',
+        'ambiguous_supplier_catalog':
+            'совпадают папки разных поставщиков, требуется проверка справочника',
+        'supplier_not_found': 'поставщик отсутствует в справочнике фабрики',
+        'supplier_folder_changed':
+            'папка поставщика изменилась, требуется проверка',
+        'invalid_pdf': 'PDF повреждён или не поддерживается',
+        'invalid_document_metadata':
+            'неверная дата или идентификатор документа',
+        'ambiguous_order': 'несколько папок заказа',
+        'order_missing': 'нет папки заказа',
+        'storage_unavailable': 'хранилище недоступно',
+        'invalid_image': 'неподдерживаемое изображение',
+        'file_conflict': 'конфликт архивной копии',
+        'id_conflict': 'конфликт идентификатора',
+        'order_moved': 'папка заказа перемещена',
+        'upload_busy': 'снимок ещё обрабатывается, повторите удаление',
+        'not_found': 'снимок не найден',
+        'too_large': 'слишком большой файл'
+      };
+      throw PhotoProblem(
+          'HTTP ${res.statusCode}: ${reasons[code] ?? 'нет подтверждения'}');
+    }
+    return bytes;
   }
 
   static String listPath(String order) => '/v1/warehouse/$order/photos';
@@ -145,15 +114,17 @@ class PhotoApi {
       (jsonDecode(utf8.decode(await request(listPath(order)))) as List)
           .cast<String>();
   static Future<void> upload(PhotoJob j) async {
-    int? capturedAt;
+    int? capturedAt, owner;
     try {
       final metadata = jsonDecode(await j.source.readAsString());
+      owner = metadata['actor'] as int?;
       if (metadata['capturedAt'] is int) capturedAt = metadata['capturedAt'];
     } catch (_) {/* Older queue entries have no verified capture timestamp. */}
     final expected = (await sha256.bind(j.file.openRead()).first).toString();
     final r = jsonDecode(utf8.decode(await request(
         '${listPath(j.order)}/${j.id}?politon=${j.politon}${capturedAt == null ? '' : '&capturedAt=$capturedAt'}',
-        file: j.file)));
+        file: j.file,
+        owner: owner)));
     if (r is! Map ||
         r['saved'] != true ||
         r['id'] != j.id ||
@@ -272,6 +243,7 @@ class WarehouseQueue extends ChangeNotifier {
     if (!orderPattern.hasMatch(order) || (politon != 0 && politon != 1)) {
       throw const PhotoProblem('Неверный заказ');
     }
+    final owner = FactoryApi.actor;
     final id = List.generate(
         16, (_) => _rng.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
     final time = DateTime.now().millisecondsSinceEpoch;
@@ -285,6 +257,7 @@ class WarehouseQueue extends ChangeNotifier {
     final tmp = File('${j.dir.path}/writing');
     await j.source.writeAsString(
         jsonEncode({
+          if (owner != null) 'actor': owner,
           'path': source.path,
           'size': await source.length(),
           'capturedAt': capturedAt,

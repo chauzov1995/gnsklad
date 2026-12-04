@@ -1,3 +1,4 @@
+import 'factory_api.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -39,7 +40,8 @@ class DeviceJournal {
           app.version,
           int.parse(app.buildNumber),
           sendEvent);
-      await journal.initialize();
+      await journal.initialize(
+          currentLogin: FactoryApi.user?['NIK'] as String? ?? '');
       current = journal;
       unawaited(journal.flush());
     } catch (_) {
@@ -47,15 +49,17 @@ class DeviceJournal {
     }
   }
 
-  Future<void> initialize() async {
+  Future<void> initialize({String? currentLogin}) async {
     await db.transaction((txn) async {
       await txn.execute('''CREATE TABLE IF NOT EXISTS device_journal_queue (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, installation TEXT NOT NULL,
         model TEXT NOT NULL, version TEXT NOT NULL, build INTEGER NOT NULL,
         kind TEXT NOT NULL, login TEXT, occurredAt INTEGER NOT NULL)''');
-      final users = await txn.query('Users', columns: ['NIK'], limit: 1);
-      await record(
-          txn, 'launch', users.isEmpty ? '' : users.first['NIK'] as String);
+      final users = currentLogin == null
+          ? await txn.query('Users', columns: ['NIK'], limit: 1)
+          : const [];
+      await record(txn, 'launch',
+          currentLogin ?? (users.isEmpty ? '' : users.first['NIK'] as String));
     });
   }
 

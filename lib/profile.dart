@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'factory_api.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -7,8 +7,6 @@ import 'navigation_settings.dart';
 import 'device_journal.dart';
 
 import 'package:gnsklad/tehhclass.dart';
-import 'package:gnsklad/gn_api_config.dart';
-import 'package:http/http.dart' as http;
 
 // Define a custom Form widget.
 class profile extends StatefulWidget {
@@ -44,51 +42,39 @@ class _profileState extends State<profile> {
   bool _signingIn = false;
 
   Future<void> _login() async {
-    if (_signingIn) return;
+    if (_signingIn || FactoryApi.user != null) return;
     setState(() {
       _signingIn = true;
       errtext = '';
     });
+    bool newSession = false;
     try {
-      final response = await http.get(
-        Uri.parse(apiUrl).replace(queryParameters: {
-          'endpoint': 'getuser',
-          'nik': _controllert.text,
-        }),
-        headers: {'X-GN-Api-Key': apiKey},
-      );
-      if (response.statusCode != 200) throw const FormatException();
-      final users = jsonDecode(response.body) as List;
-      if (!mounted) return;
-      if (users.isEmpty) {
-        setState(() => errtext = 'Пользователь не найден');
-        return;
-      }
-      final user = users.first as Map<String, dynamic>;
+      await FactoryApi.signIn(_controllert.text);
+      newSession = true;
+      final user = FactoryApi.user!;
       final login = user['NIK'] as String;
       await tehhclass.database.transaction((txn) async {
+        final prefs = await txn.query('Users',
+            columns: ['defoperac'], where: 'id=?', whereArgs: [user['ID']]);
+        await txn.delete('Users');
         await txn.insert('Users', {
-          for (final key in [
-            'ID',
-            'NIK',
-            'USERGROUP',
-            'FIO',
-            'MUSERGROUPID',
-            'USERPASSWORD'
-          ])
+          if (prefs.isNotEmpty) 'defoperac': prefs.first['defoperac'],
+          for (final key in ['ID', 'NIK', 'USERGROUP', 'FIO', 'MUSERGROUPID'])
             key: user[key],
         });
         await DeviceJournal.current?.record(txn, 'login', login);
       });
+      newSession = false;
       tehhclass.user_nik = login;
       tehhclass.user_id = user['ID'];
       tehhclass.FIO = user['FIO'];
-      tehhclass.user_pass = user['USERPASSWORD'];
       if (mounted) widget.onUserChanged?.call();
-    } catch (_) {
+    } catch (e) {
+      if (newSession) await FactoryApi.signOut();
       if (mounted) {
-        setState(
-            () => errtext = 'Не удалось выполнить вход. Повторите попытку.');
+        setState(() => errtext = e is FactoryException
+            ? e.message
+            : 'Не удалось выполнить вход. Повторите попытку в сети фабрики.');
       }
     } finally {
       if (mounted) setState(() => _signingIn = false);
@@ -162,21 +148,33 @@ class _profileState extends State<profile> {
               onPressed: _signingIn
                   ? null
                   : () async {
+                      if (_signingIn) return;
+                      setState(() => _signingIn = true);
                       final login = tehhclass.user_nik;
-                      await tehhclass.database.transaction((txn) async {
-                        final removed = await txn.delete('Users');
-                        if (removed > 0 && login.isNotEmpty) {
-                          await DeviceJournal.current
-                              ?.record(txn, 'logout', login);
-                        }
-                      });
-                      if (!mounted) return;
-                      tehhclass.user_id = 0;
-                      tehhclass.user_nik = '';
-                      tehhclass.user_pass = '';
-                      tehhclass.FIO = '';
-                      setState(() {});
-                      widget.onUserChanged?.call();
+                      try {
+                        await tehhclass.database.transaction((txn) async {
+                          final removed = await txn.delete('Users');
+                          if (removed > 0 && login.isNotEmpty) {
+                            await DeviceJournal.current
+                                ?.record(txn, 'logout', login);
+                          }
+                        });
+                        try {
+                          if (FactoryApi.sessionToken != null)
+                            await DeviceJournal.current
+                                ?.flush()
+                                .timeout(const Duration(seconds: 3));
+                        } catch (_) {/* Buffered events remain in SQLite. */}
+                        await FactoryApi.signOut();
+                        if (!mounted) return;
+                        tehhclass.user_id = 0;
+                        tehhclass.user_nik = '';
+                        tehhclass.FIO = '';
+                        setState(() {});
+                        widget.onUserChanged?.call();
+                      } finally {
+                        if (mounted) setState(() => _signingIn = false);
+                      }
                     },
             ),
           ],

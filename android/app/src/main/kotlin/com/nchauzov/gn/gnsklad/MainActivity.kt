@@ -16,6 +16,7 @@ class MainActivity: FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        registerSessionVault(this, messenger)
         MethodChannel(messenger, "gnsklad/device-journal").setMethodCallHandler { call, result ->
             if (call.method != "identity") {
                 result.notImplemented()

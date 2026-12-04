@@ -1,3 +1,4 @@
+import 'factory_tls_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -152,7 +153,7 @@ void main() {
   test(
       'Flutter PDF -> strict TLS Node -> archive; same ID, old PDF and authenticated read',
       () async {
-    expect(PhotoApi.base, 'https://127.0.0.1:3443');
+    useFixtureMedia();
     final env = Platform.environment, root = Directory('${tmp.path}/archive');
     await root.create();
     final script = env['WAREHOUSE_TEST_JS']!;
@@ -162,7 +163,7 @@ void main() {
       'PHOTO_ROOT': '${tmp.path}/orders',
       'PHOTO_DB': '${tmp.path}/registry.db',
       'PHOTO_BIND': '127.0.0.1',
-      'PHOTO_TOKEN': PhotoApi.token,
+      'PHOTO_TOKEN': fixtureToken,
       'PHOTO_TLS_KEY': env['WAREHOUSE_TEST_KEY']!,
       'PHOTO_TLS_CERT': env['WAREHOUSE_TEST_CERT']!,
       'SUPPLIER_ROOT': root.path,
@@ -210,7 +211,7 @@ void main() {
     q.dispose();
   }, skip: Platform.environment['WAREHOUSE_TEST_JS'] == null);
   test('false success receipt retains PDF and retry identity', () async {
-    expect(PhotoApi.base, 'https://127.0.0.1:3443');
+    useFixtureMedia();
     final ctx = SecurityContext()
       ..useCertificateChain(Platform.environment['WAREHOUSE_TEST_CERT']!)
       ..usePrivateKey(Platform.environment['WAREHOUSE_TEST_KEY']!);

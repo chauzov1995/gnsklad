@@ -1,5 +1,5 @@
+import 'factory_api.dart';
 import 'dart:async';
-import 'dart:io';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -32,15 +32,6 @@ void main() async {
   await DefectPhotos.start();
   await SupplierQueue.start();
   runApp(MyApp());
-}
-
-class MyHttpOverrides extends HttpOverrides {
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    return super.createHttpClient(context)
-      ..badCertificateCallback =
-          (X509Certificate cert, String host, int port) => true;
-  }
 }
 
 class MyApp extends StatelessWidget {
@@ -83,6 +74,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   Timer? _journalRetry;
 
   void _syncJournal() {
+    unawaited(FactoryApi.resumeSavedProfile());
+    unawaited(FactoryApi.flushRevocation());
     final journal = DeviceJournal.current;
     if (journal != null) {
       unawaited(journal.flush());
@@ -104,10 +97,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         _sections = sections;
         if (initial) {
           final first = sections.first;
-          tehhclass.selectedIndex = tehhclass.user_nik.isEmpty &&
-                  (first == 2 || first == 3 || first == 5)
-              ? 4
-              : first;
+          tehhclass.selectedIndex = tehhclass.user_nik.isEmpty ? 4 : first;
         }
       });
     } catch (_) {
@@ -152,6 +142,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _journalRetry =
         Timer.periodic(const Duration(minutes: 1), (_) => _syncJournal());
+    FactoryApi.access.addListener(_accessChanged);
+    unawaited(FactoryApi.resumeSavedProfile());
     firstinit();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) updateService.checkForUpdate(context);
@@ -161,6 +153,15 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 //com.android.scanner.broadcast
 
     // tehhclass.receiver.isListening
+  }
+
+  void _accessChanged() {
+    if (FactoryApi.access.value == FactoryAccess.ready) {
+      WarehouseQueue.instance.kick();
+      DefectPhotos.queue.kick();
+      SupplierQueue.instance.kick();
+      unawaited(DeviceJournal.current?.flush());
+    }
   }
 
   Future<void> firstinit() async {
@@ -178,6 +179,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    FactoryApi.access.removeListener(_accessChanged);
     _journalRetry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     tehhclass.receiver.stop();
@@ -196,7 +198,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   }
 
   void _onItemTapped(int index) {
-    if (tehhclass.user_nik == '' && (index == 2 || index == 3 || index == 5)) {
+    if (tehhclass.user_nik.isEmpty) {
       index = 4;
     }
 
@@ -208,21 +210,70 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(children: <Widget>[
-        postavshikir(_cameras),
-        WarehousePhotosPage(_cameras),
-        tars(active: tehhclass.selectedIndex == 2, userId: tehhclass.user_id),
-        brak(_cameras),
-        profile(
-            onOpenSection: _onItemTapped,
-            onUserChanged: _onUserChanged,
-            onConfigureNavigation: _configureNavigation),
-        if (tehhclass.selectedIndex == 5 && tehhclass.user_nik.isNotEmpty)
-          KeyedSubtree(
-              key: ValueKey(tehhclass.user_id), child: OrderOperationPage())
-        else
-          const SizedBox.shrink(),
-      ], index: tehhclass.selectedIndex),
+      body: Column(children: [
+        ValueListenableBuilder<FactoryAccess>(
+            valueListenable: FactoryApi.access,
+            builder: (context, state, _) {
+              if (state == FactoryAccess.ready ||
+                  state == FactoryAccess.signedOut)
+                return const SizedBox.shrink();
+              final text = switch (state) {
+                FactoryAccess.confirmation =>
+                  'Профиль сохранён. Подтвердите доступ в сети фабрики.',
+                FactoryAccess.identityMismatch =>
+                  'Сервер не подтвердил прежнего сотрудника. Профиль сохранён.',
+                _ =>
+                  'Профиль сохранён. Для подключения к серверу нужен Wi-Fi фабрики.',
+              };
+              return Material(
+                  color: Theme.of(context).colorScheme.secondaryContainer,
+                  child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Row(children: [
+                            Expanded(child: Text(text)),
+                            TextButton(
+                                onPressed: () => FactoryApi.resumeSavedProfile(
+                                    confirm: true),
+                                child: Text(state == FactoryAccess.confirmation
+                                    ? 'Подтвердить'
+                                    : 'Повторить'))
+                          ]))));
+            }),
+        Expanded(
+            child: IndexedStack(
+                key: ValueKey(tehhclass.user_id),
+                children: <Widget>[
+                  tehhclass.user_nik.isEmpty
+                      ? const SizedBox.shrink()
+                      : postavshikir(_cameras),
+                  tehhclass.user_nik.isEmpty
+                      ? const SizedBox.shrink()
+                      : WarehousePhotosPage(_cameras),
+                  tehhclass.user_nik.isEmpty
+                      ? const SizedBox.shrink()
+                      : tars(
+                          active: tehhclass.selectedIndex == 2,
+                          userId: tehhclass.user_id),
+                  tehhclass.user_nik.isEmpty
+                      ? const SizedBox.shrink()
+                      : brak(_cameras),
+                  profile(
+                      onOpenSection: _onItemTapped,
+                      onUserChanged: _onUserChanged,
+                      onConfigureNavigation: _configureNavigation),
+                  if (tehhclass.selectedIndex == 5 &&
+                      tehhclass.user_nik.isNotEmpty)
+                    KeyedSubtree(
+                        key: ValueKey(tehhclass.user_id),
+                        child: OrderOperationPage())
+                  else
+                    const SizedBox.shrink(),
+                ],
+                index:
+                    tehhclass.user_nik.isEmpty ? 4 : tehhclass.selectedIndex)),
+      ]),
       bottomNavigationBar: BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
         items: <BottomNavigationBarItem>[

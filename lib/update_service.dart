@@ -152,7 +152,7 @@ Future<void> downloadUpdate(http.Client client, Uri uri, File file,
 
 class UpdateService {
   static const _channel = MethodChannel('gnsklad/updates');
-  // Other screens override HttpClient globally; ECAD must validate TLS.
+  // Always validate the server certificate when downloading an update.
   static http.Client _createClient() => IOClient(
       HttpClient()..badCertificateCallback = (cert, host, port) => false);
   bool _busy = false;

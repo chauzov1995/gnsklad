@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'factory_api.dart';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -24,7 +25,8 @@ class tars extends StatefulWidget {
   final int userId;
   final Stream<String>? scans;
   final Future<Map<int, String>> Function()? loadCatalog;
-  final Future<http.Response> Function(Uri)? sendAssignment;
+  final Future<http.Response> Function(int package, int container)?
+      sendAssignment;
   const tars(
       {super.key,
       this.active = true,
@@ -125,20 +127,7 @@ class _TarsState extends State<tars>
   }
 
   Future<Map<int, String>> _fetchCatalog() async {
-    final client = http.Client();
-    late http.Response response;
-    try {
-      response = await client
-          .get(Uri.http('172.16.4.104:3000', '/getalltars',
-              {'nik': tehhclass.user_nik, 'pass': tehhclass.user_pass}))
-          .timeout(const Duration(seconds: 15));
-    } finally {
-      client.close();
-    }
-    if (response.statusCode != 200) {
-      throw const FormatException('Catalog unavailable');
-    }
-    final rows = jsonDecode(response.body);
+    final rows = await FactoryApi.data('/v2/containers');
     if (rows is! List) throw const FormatException('Invalid catalog');
     final result = <int, String>{};
     for (final row in rows) {
@@ -277,18 +266,23 @@ class _TarsState extends State<tars>
     setState(() => _scanning = false);
 
     // Capture the destination and login before waiting for earlier writes.
-    final uri = Uri.http('172.16.4.104:3000', '/setmtara', {
-      'id': packageId.toString(),
-      'mtaraid': taraId.toString(),
-      'nik': tehhclass.user_nik,
-      'pass': tehhclass.user_pass,
-    });
-    final send = widget.sendAssignment ?? http.get;
+    final token = FactoryApi.sessionToken;
+    final employee = FactoryApi.actor;
+    final send = widget.sendAssignment ??
+        ((int package, int container) async {
+          if (employee == null || FactoryApi.actor != employee)
+            throw const FactoryException('Сотрудник сменился.');
+          return FactoryApi.request('/v2/assignments',
+              method: 'POST',
+              expectedToken: token,
+              jsonBody: {'package': package, 'container': container});
+        });
     final catalogRequest = _request;
     final taraName = _catalog[taraId]!;
     _writes = _writes.then((_) async {
       try {
-        final response = await send(uri).timeout(const Duration(seconds: 15));
+        final response =
+            await send(packageId, taraId).timeout(const Duration(seconds: 15));
         if (response.statusCode != 200) throw const FormatException();
         final rows = jsonDecode(response.body);
         if (rows is! List || rows.length != 1) throw const FormatException();
@@ -337,76 +331,136 @@ class _TarsState extends State<tars>
     super.dispose();
   }
 
+  Widget _scanContent(BuildContext context, BoxConstraints space) {
+    final taraName = _catalog[_taraId];
+    final size = space.biggest.shortestSide;
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    final displaySize = size / textScale.clamp(1.0, 2.0);
+    final idStyle = TextStyle(
+      fontSize: (displaySize * .15).clamp(22.0, 64.0),
+      height: 1.12,
+      fontWeight: FontWeight.bold,
+    );
+
+    Widget selection;
+    if (!_ready) {
+      selection = Text(_catalogMessage ?? 'Загрузка справочника тар…');
+    } else if (_waitingBarcode != null) {
+      selection = Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Упаковка'),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('$_waitingBarcode', maxLines: 1, style: idStyle),
+        ),
+        Text(_prompt ?? 'Теперь отсканируйте тару'),
+      ]);
+    } else if (taraName != null) {
+      selection = Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('Тара'),
+        Text(taraName, style: idStyle),
+        if (_scanning || _order == null)
+          Text(_scanning ? 'Сканирую…' : 'Сканируйте упаковки'),
+      ]);
+    } else {
+      selection = Text(_prompt ??
+          (_scanning ? 'Сканирую…' : 'Отсканируйте тару или упаковку'));
+    }
+
+    final receipt = _order == null
+        ? null
+        : _AssignmentReceipt(
+            message: _assignmentReceipt,
+            order: _order!,
+            label: _label!,
+            orderSize: (displaySize * .09).clamp(18.0, 36.0),
+            labelSize: (displaySize * .26).clamp(32.0, 104.0),
+          );
+    final sideBySide = space.maxWidth >= 260 * textScale &&
+        space.maxWidth > space.maxHeight * 1.3;
+    if (_pending.isNotEmpty) {
+      selection = Column(mainAxisSize: MainAxisSize.min, children: [
+        selection,
+        Text('В очереди: ${_pending.length}'),
+      ]);
+    }
+    final gap = (size * .035).clamp(4.0, 16.0);
+    return Center(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: gap),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 960),
+          child: DefaultTextStyle.merge(
+            textAlign: TextAlign.center,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (sideBySide && receipt != null)
+                Row(children: [
+                  Expanded(child: selection),
+                  SizedBox(width: gap),
+                  Expanded(child: receipt),
+                ])
+              else ...[
+                selection,
+                if (receipt != null) ...[SizedBox(height: gap), receipt],
+              ],
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final taraName = _catalog[_taraId];
     final page = Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
-        title: const Text('Тары'),
-      ),
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!_ready)
-                Text(_catalogMessage ?? 'Загрузка справочника тар…')
-              else if (_waitingBarcode != null) ...[
-                Text('Упаковка $_waitingBarcode',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                        fontSize: 32, fontWeight: FontWeight.bold)),
-                Text(_prompt ?? 'Теперь отсканируйте тару',
-                    textAlign: TextAlign.center),
-                const SizedBox(height: 12),
-                OutlinedButton(
+        title: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Flexible(
+                child: FittedBox(fit: BoxFit.scaleDown, child: Text('Тары'))),
+            if (_waitingBarcode != null || _taraId != null)
+              Flexible(
+                  flex: 2,
+                  child: OutlinedButton(
                     onPressed: () => setState(_endSession),
-                    child: const Text('Отмена')),
-              ] else if (taraName == null)
-                Text(
-                    _prompt ??
-                        (_scanning
-                            ? 'Сканирую…'
-                            : 'Отсканируйте тару или упаковку'),
-                    textAlign: TextAlign.center)
-              else ...[
-                const Text('Выбранная тара'),
-                Text(taraName,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                        fontSize: 56, fontWeight: FontWeight.bold)),
-                Text(_scanning ? 'Сканирую…' : 'Сканируйте упаковки'),
-                const SizedBox(height: 12),
-                OutlinedButton(
-                    onPressed: () => setState(_endSession),
-                    child: const Text('Завершить')),
-              ],
-              if (_pending.isNotEmpty)
-                Text('Ожидают ответа сервера: ${_pending.length}'),
-              if (_order != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: _AssignmentReceipt(
-                    message: _assignmentReceipt ?? 'Последний ответ сервера',
-                    order: _order!,
-                    label: _label!,
-                  ),
-                ),
-              for (final issue in _writeIssues)
-                ListTile(
-                    title: Text(issue),
-                    trailing: IconButton(
-                        tooltip: 'Скрыть сообщение',
-                        icon: const Icon(Icons.close),
-                        onPressed: () =>
-                            setState(() => _writeIssues.remove(issue)))),
-            ],
-          ),
+                    child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                            _waitingBarcode != null ? 'Отмена' : 'Завершить')),
+                  )),
+          ],
         ),
+      ),
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(builder: (context, body) {
+          return Column(children: [
+            Expanded(child: LayoutBuilder(builder: _scanContent)),
+            if (_writeIssues.isNotEmpty)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: body.maxHeight * .32),
+                child: ListView(
+                  primary: false,
+                  padding: EdgeInsets.zero,
+                  shrinkWrap: true,
+                  children: [
+                    for (final issue in _writeIssues)
+                      ListTile(
+                          title: Text(issue),
+                          trailing: IconButton(
+                            tooltip: 'Скрыть сообщение',
+                            icon: const Icon(Icons.close),
+                            onPressed: () =>
+                                setState(() => _writeIssues.remove(issue)),
+                          )),
+                  ],
+                ),
+              ),
+          ]);
+        }),
       ),
     );
     final background = Theme.of(context).scaffoldBackgroundColor;
@@ -435,27 +489,35 @@ class _AssignmentReceipt extends StatelessWidget {
     required this.message,
     required this.order,
     required this.label,
+    required this.orderSize,
+    required this.labelSize,
   });
 
-  final String message, order, label;
+  final String? message;
+  final String order, label;
+  final double orderSize, labelSize;
 
   @override
   Widget build(BuildContext context) {
     const ink = Color(0xFF153E30);
-    return Column(children: [
-      Text(message,
-          textAlign: TextAlign.center,
-          style: const TextStyle(color: Color(0xFF365C49))),
-      const SizedBox(height: 4),
-      Text('Заказ $order',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 32, color: ink)),
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      if (message != null)
+        Text(message!, style: const TextStyle(color: Color(0xFF365C49))),
+      FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text('Заказ $order',
+            maxLines: 1,
+            style: TextStyle(fontSize: orderSize, height: 1.15, color: ink)),
+      ),
       FittedBox(
         fit: BoxFit.scaleDown,
         child: Text(label,
             maxLines: 1,
-            style: const TextStyle(
-                fontSize: 80, fontWeight: FontWeight.w600, color: ink)),
+            style: TextStyle(
+                fontSize: labelSize,
+                height: 1.1,
+                fontWeight: FontWeight.w600,
+                color: ink)),
       ),
     ]);
   }

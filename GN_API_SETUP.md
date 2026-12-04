@@ -1,5 +1,7 @@
 # Доступ к операциям через ECAD
 
+Этот документ относится к старым версиям приложения. Для 1.0.33 см. [фабричный API](server/factory-api/README.md).
+
 ## Production: 24.09.2026
 
 Прокси размещён: `/var/www/ecad/gn_api.php`. DocumentRoot подтверждён HTTP/HTTPS-конфигурациями nginx для ecad.giulianovars.ru. Локальный server.js и конфигурации nginx/PHP-FPM не изменялись. Перед повторной заменой PHP сделан backup в закрытом каталоге `.config/gn-api`.

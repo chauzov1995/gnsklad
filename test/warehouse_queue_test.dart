@@ -1,3 +1,4 @@
+import 'factory_tls_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -123,7 +124,7 @@ void main() {
   });
   test('Flutter client → HTTPS Node → test archive → list and open JPEG',
       () async {
-    expect(PhotoApi.base, 'https://127.0.0.1:3443');
+    useFixtureMedia();
     final root = Directory('${tmp.path}/archive');
     await Directory('${root.path}/10000/12000/12300/12345 test')
         .create(recursive: true);
@@ -134,7 +135,7 @@ void main() {
       'PHOTO_ROOT': root.path,
       'PHOTO_DB': '${tmp.path}/test.db',
       'PHOTO_BIND': '127.0.0.1',
-      'PHOTO_TOKEN': PhotoApi.token,
+      'PHOTO_TOKEN': fixtureToken,
       'PHOTO_TLS_KEY': env['WAREHOUSE_TEST_KEY']!,
       'PHOTO_TLS_CERT': env['WAREHOUSE_TEST_CERT']!
     });
@@ -199,7 +200,7 @@ void main() {
   });
   test('real TLS transport rejects 500, disconnect, timeout and false receipt',
       () async {
-    expect(PhotoApi.base, 'https://127.0.0.1:3443');
+    useFixtureMedia();
     final ctx = SecurityContext()
       ..useCertificateChain(Platform.environment['WAREHOUSE_TEST_CERT']!)
       ..usePrivateKey(Platform.environment['WAREHOUSE_TEST_KEY']!);

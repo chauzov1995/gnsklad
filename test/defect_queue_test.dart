@@ -1,3 +1,4 @@
+import 'factory_tls_fixture.dart';
 import 'dart:async';
 import 'package:gnsklad/defect_photos.dart';
 import 'dart:convert';
@@ -53,7 +54,7 @@ void main() {
   test(
       'Flutter defect upload, filtered list, JPEG and deletion policy over factory TLS',
       () async {
-    expect(PhotoApi.base, 'https://127.0.0.1:3443');
+    useFixtureMedia();
     final temp = await Directory.systemTemp.createTemp('gn-glass-https-');
     addTearDown(() => temp.delete(recursive: true));
     final root = Directory('${temp.path}/orders');
@@ -66,7 +67,7 @@ void main() {
       'PHOTO_ROOT': root.path,
       'PHOTO_DB': '${temp.path}/registry.db',
       'PHOTO_BIND': '127.0.0.1',
-      'PHOTO_TOKEN': PhotoApi.token,
+      'PHOTO_TOKEN': fixtureToken,
       'PHOTO_TLS_KEY': env['WAREHOUSE_TEST_KEY']!,
       'PHOTO_TLS_CERT': env['WAREHOUSE_TEST_CERT']!
     });

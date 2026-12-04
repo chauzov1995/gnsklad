@@ -17,12 +17,13 @@ class DefectPhotos {
   }
 
   static Future<void> upload(PhotoJob job) async {
-    final detail =
-        jsonDecode(await job.source.readAsString())['detail'] as String;
+    final meta = jsonDecode(await job.source.readAsString());
+    final detail = meta['detail'] as String;
     final expected = (await sha256.bind(job.file.openRead()).first).toString();
     final data = jsonDecode(utf8.decode(await PhotoApi.request(
         '/v1/defects/orders/${job.order}/${job.id}?detail=${Uri.encodeQueryComponent(detail)}&capturedAt=${job.created}',
-        file: job.file)));
+        file: job.file,
+        owner: meta['actor'] as int?)));
     if (data['saved'] != true ||
         data['upload'] != job.id ||
         data['order'] != job.order ||

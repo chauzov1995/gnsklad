@@ -1,10 +1,8 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:gnsklad/tehhclass.dart';
-import 'package:gnsklad/gn_api_config.dart';
-import 'package:http/http.dart' as http;
+import 'factory_api.dart';
 
 class OrderOperationPage extends StatefulWidget {
   OrderOperationPage();
@@ -164,37 +162,9 @@ class _OrderOperationPageState extends State<OrderOperationPage> {
   }
 
   Future<void> getspisoperac() async {
-    final uri = Uri.parse(apiUrl).replace(queryParameters: {'endpoint': 'sql'});
-    print("usersdasd");
-    print(tehhclass.user_id);
-    final requestBody = {
-      "nik": tehhclass.user_nik,
-      "pass": tehhclass.user_pass,
-      "sql": """
-select OW.MOPER_ID, O.Name from MOPER_WORKPLACES OW, MUSERWORK UW, MOper O where OW.WORKPLACES_ID=UW.MWORKPLACES_ID and UW.USERS_ID=? and O.ID=OW.MOPER_ID
-    """,
-      "params": [tehhclass.user_id]
-    };
-
-    final response = await http.post(
-      uri,
-      headers: {"Content-Type": "application/json", "X-GN-Api-Key": apiKey},
-      body: json.encode(requestBody),
-    );
+    final rows = await FactoryApi.data('/v2/operations') as List;
     if (!mounted) return;
-
-    if (response.statusCode == 200) {
-      operations = json.decode(response.body);
-      print('Ответ от сервера: $operations');
-
-      //  var otvet = data[0];
-      //  name = otvet['NAMEF'];
-      //  kolvo = otvet['KOLVO_S'];
-      setState(() {});
-    } else {
-      throw Exception('Ошибка сервера: ${response.statusCode}');
-    }
-
+    operations = rows;
     final List<Map<String, dynamic>> result = await tehhclass.database.rawQuery(
       'SELECT defoperac FROM Users WHERE id = ?',
       [tehhclass.user_id],
@@ -251,104 +221,32 @@ select OW.MOPER_ID, O.Name from MOPER_WORKPLACES OW, MUSERWORK UW, MOper O where
       return;
     }
 
-    final uri = Uri.parse(apiUrl).replace(queryParameters: {'endpoint': 'sql'});
-
-    final requestBody = {
-      "nik": tehhclass.user_nik,
-      "pass": tehhclass.user_pass,
-      "sql": """
-  select
- M.ID, M.MAGAZINEID, M.MAGAZINETEXPROCID, M.MOPERID,   M.MPARTSGROUPS_ID, M.MTEXPROCID,
- M.NN, M.OPERTIME,   M.DateBegin,M.DateEnd,  M.Current_Flag,
- M.UserId1, M.UserId2,  M.Prim
-from
- MAGAZINETEXOPER M
-where
- M.MPARTSGROUPS_ID=? AND MOPERID=?
-order by
- MPARTSGROUPS_ID
-    """,
-      "params": [selectedBatch, selectedOperation]
-    };
-
-    final response = await http.post(
-      uri,
-      headers: {"Content-Type": "application/json", "X-GN-Api-Key": apiKey},
-      body: json.encode(requestBody),
-    );
-
-    if (response.statusCode == 200) {
-      var asdasdasd = json.decode(response.body);
-      print('Ответ от сервера: $asdasdasd');
-
-      if (asdasdasd.length > 0) {
-        final uri =
-            Uri.parse(apiUrl).replace(queryParameters: {'endpoint': 'sqltran'});
-
-        final requestBody = {
-          "nik": tehhclass.user_nik,
-          "pass": tehhclass.user_pass,
-          "queries": [
-            {
-              "sql":
-                  "update MagazineTexOper set DateBegin=Current_TimeStamp, USERID1=? where ID=? and DateBegin is Null",
-              "params": [tehhclass.user_id, asdasdasd[0]['ID']]
-            },
-            {
-              "sql":
-                  "update MagazineTexOper set DateEnd=Current_TimeStamp, USERID1=? where ID=? and DateEnd is Null",
-              "params": [tehhclass.user_id, asdasdasd[0]['ID']]
-            },
-          ]
-        };
-
-        final response = await http.post(
-          uri,
-          headers: {"Content-Type": "application/json", "X-GN-Api-Key": apiKey},
-          body: json.encode(requestBody),
-        );
-
-        if (response.statusCode == 200) {
-          print("Транзакция выполнена успешно");
-
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Операция успешно выполнена',
-                style: const TextStyle(color: Colors.white),
-              ),
-              backgroundColor: Colors.green, // зелёный фон
-              //   behavior: SnackBarBehavior.floating,
-              duration: const Duration(seconds: 3),
-            ),
-          );
-        } else {
-          print("Ошибка: ${response.statusCode}");
-        }
-
-        print(
-            "update MagazineTexOper set DateBegin=Current_TimeStamp, USERID1=:UserID1, where ID=:MagazineTexOper_ID and DateBegin is Null");
-        print(
-            "update MagazineTexOper set DateEnd=Current_TimeStamp, USERID1=:UserID1, where ID=:MagazineTexOper_ID and DateEnd is Null");
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
+    if (_submitting) return;
+    setState(() => _submitting = true);
+    try {
+      final step =
+          batches.firstWhere((b) => b['ID'] == selectedBatch)['STEP_ID'];
+      final result = await FactoryApi.data(
+          '/v2/batches/$selectedBatch/operations/$selectedOperation/completion',
+          method: 'POST',
+          body: {'step': step});
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(result['completed'] == true
+              ? 'Операция успешно выполнена'
+              : 'Партия уже обработана или операция недоступна')));
+      await selzakaz();
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text(
-              'Операция уже была выполнена',
-              style: const TextStyle(color: Colors.white),
-            ),
-            backgroundColor: Colors.red, // красный фон
-            //     behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
-
-      selzakaz();
-    } else {
-      print('Ошибка сервера: ${response.statusCode}');
+                'Не удалось подтвердить выполнение. Обновите список партий.')));
+    } finally {
+      if (mounted) setState(() => _submitting = false);
     }
   }
+
+  bool _submitting = false;
 
   Future<void> selzakaz() async {
     if (!mounted) return;
@@ -360,88 +258,30 @@ order by
       _batchError = null;
     });
     if (_needsOrderFilter || !_operationsReady) return;
-    final ids = operations.map((op) => op['MOPER_ID']).join(', ');
     final weekStart = _firstWeekMonday(_productionYear)
         .add(Duration(days: (_selectedProductionWeek - 1) * 7));
     final weekEnd = weekStart.add(const Duration(days: 7));
     final orderFilter = _orderController.text.trim();
-    final params = <dynamic>[
-      2,
-      if (!_allWeeks) ...[
-        weekStart.toIso8601String().substring(0, 10),
-        weekEnd.toIso8601String().substring(0, 10),
-      ],
-      if (orderFilter.isNotEmpty) '%$orderFilter%',
-    ];
-    final uri = Uri.parse(apiUrl).replace(queryParameters: {'endpoint': 'sql'});
-
-    final requestBody = {
-      "nik": tehhclass.user_nik,
-      "pass": tehhclass.user_pass,
-      "sql": """
-    select
- MP.COMMENT, MP.ID, MP.MAGAZINE_ID,
-    MP.MTEXPROCID, MP.NAME, MP.Srok,
- MP.FLAG_END,
- (select Sum(KolVo) from MPCustom where  MPARTSGROUPSID=MP.ID) as Sum_Kol_Vo,
- MP.PREF,
-  (
-    SELECT FIRST 1 M.MOPERID
-    FROM MAGAZINETEXOPER M
-    WHERE M.MPARTSGROUPS_ID = MP.ID AND M.Current_Flag=1
-    ORDER BY M.ID DESC
-  ) AS TEKOPER,
-   (
-    SELECT FIRST 1 MO.NAME
-    FROM MAGAZINETEXOPER M
-    JOIN MOper MO ON MO.ID = M.MOPERID
-    WHERE M.MPARTSGROUPS_ID = MP.ID AND M.Current_Flag = 1
-    ORDER BY M.ID DESC
-  ) AS MOPER_NAME
-from
- MPARTSGROUPS MP
-where
- MP.Texproc_Group_ID=?
- ${_allWeeks ? '' : 'AND MP.SROK >= ? AND MP.SROK < ?'}
- ${orderFilter.isNotEmpty ? 'AND CAST(MP.MAGAZINE_ID AS VARCHAR(32)) LIKE ?' : ''}
-   AND ((
-        SELECT FIRST 1 M.MOPERID
-        FROM MAGAZINETEXOPER M
-        WHERE M.MPARTSGROUPS_ID = MP.ID
-          AND M.Current_Flag = 1
-        ORDER BY M.ID DESC
-    ) IN (${ids.isEmpty ? 'NULL' : ids}) OR MP.FLAG_END = 1)
- order By MP.FLAG_END 
-    """,
-      "params": params
-    };
+    final uri = Uri(path: '/v2/batches', queryParameters: {
+      if (!_allWeeks) 'from': weekStart.toIso8601String().substring(0, 10),
+      if (!_allWeeks) 'to': weekEnd.toIso8601String().substring(0, 10),
+      if (orderFilter.isNotEmpty) 'order': orderFilter,
+    });
     try {
-      final response = await http.post(
-        uri,
-        headers: {"Content-Type": "application/json", "X-GN-Api-Key": apiKey},
-        body: json.encode(requestBody),
-      );
+      final rows = await FactoryApi.data(uri.toString()) as List;
       if (!mounted || requestId != _batchRequestId) return;
+      batches = rows;
+      batches.sort((a, b) {
+        // Проверяем, равен ли TEKOPER 259
+        final aIsTarget = a['TEKOPER'] == selectedOperation;
+        final bIsTarget = b['TEKOPER'] == selectedOperation;
 
-      if (response.statusCode == 200) {
-        batches = json.decode(response.body);
+        if (aIsTarget && !bIsTarget) return -1; // a раньше
+        if (!aIsTarget && bIsTarget) return 1; // b раньше
+        return 0; // порядок не меняем
+      });
 
-        batches.sort((a, b) {
-          // Проверяем, равен ли TEKOPER 259
-          final aIsTarget = a['TEKOPER'] == selectedOperation;
-          final bIsTarget = b['TEKOPER'] == selectedOperation;
-
-          if (aIsTarget && !bIsTarget) return -1; // a раньше
-          if (!aIsTarget && bIsTarget) return 1; // b раньше
-          return 0; // порядок не меняем
-        });
-
-        print('Ответ от сервера: $batches');
-
-        setState(() => _loadingBatches = false);
-      } else {
-        throw Exception('Ошибка сервера: ${response.statusCode}');
-      }
+      setState(() => _loadingBatches = false);
     } catch (_) {
       if (!mounted || requestId != _batchRequestId) return;
       setState(() {
@@ -628,9 +468,10 @@ where
               child: SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: !_loadingBatches && selectedBatch != null
-                      ? _onSubmit
-                      : null,
+                  onPressed:
+                      !_submitting && !_loadingBatches && selectedBatch != null
+                          ? _onSubmit
+                          : null,
                   style: ElevatedButton.styleFrom(
                     backgroundColor:
                         selectedBatch != null ? Colors.green : Colors.red,

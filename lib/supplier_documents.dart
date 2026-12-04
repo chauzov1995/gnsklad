@@ -1,3 +1,4 @@
+import 'factory_api.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -40,6 +41,7 @@ class SupplierApi {
     final r = jsonDecode(utf8.decode(await PhotoApi.request(
         '${path(job.supplierId)}/${job.id}?date=${job.date}',
         file: job.pdf,
+        owner: job.actor,
         contentType: ContentType('application', 'pdf'),
         deadline: const Duration(minutes: 2))));
     final parts = job.date.split('-');
@@ -62,9 +64,11 @@ class SupplierJob {
   final Directory dir;
   final String id, supplierName, date, hash;
   final int supplierId, created;
+  final int? actor;
   final List<String> pages;
   SupplierJob(this.dir, Map<String, dynamic> m)
-      : id = m['id'] as String,
+      : actor = m['actor'] as int?,
+        id = m['id'] as String,
         supplierId = m['supplierId'] as int,
         supplierName = m['supplierName'] as String,
         date = m['date'] as String,
@@ -243,6 +247,7 @@ class SupplierQueue extends ChangeNotifier {
 
   Future<SupplierJob> enqueue(List<File> pages, int supplierId,
       String supplierName, DateTime selectedDate) async {
+    final owner = FactoryApi.actor;
     final date = documentDate(selectedDate);
     if (!validDocumentDate(date)) {
       throw const PhotoProblem('Проверьте поставщика и дату');
@@ -263,6 +268,7 @@ class SupplierQueue extends ChangeNotifier {
     final staging = Directory('${pending.path}/.writing-$id');
     await staging.create();
     final m = {
+      if (owner != null) 'actor': owner,
       'type': 'supplier-pdf',
       'id': id,
       'supplierId': supplierId,

@@ -146,12 +146,11 @@ void main() {
         home: tars(
       scans: scans.stream,
       loadCatalog: () async => {1: 'A', 2: 'B'},
-      sendAssignment: (uri) {
-        final params = uri.queryParameters;
-        requests.add('${params['id']}->${params['mtaraid']}');
+      sendAssignment: (package, container) {
+        requests.add('$package->$container');
         return requests.length == 1
             ? first.future
-            : Future.value(assignmentResponse(int.parse(params['id']!)));
+            : Future.value(assignmentResponse(package));
       },
     )));
     await tester.pumpAndSettle();
@@ -181,14 +180,14 @@ void main() {
       'idle limit restarts on package scan; late reply cannot reopen selection',
       (tester) async {
     final scans = StreamController<String>.broadcast(sync: true);
-    final requests = <Uri>[];
+    final requests = <(int, int)>[];
     final delayed = Completer<http.Response>();
     await tester.pumpWidget(MaterialApp(
         home: tars(
       scans: scans.stream,
       loadCatalog: () async => {1: 'A'},
-      sendAssignment: (uri) async {
-        requests.add(uri);
+      sendAssignment: (package, container) async {
+        requests.add((package, container));
         return requests.length == 1 ? assignmentResponse(1) : delayed.future;
       },
     )));
@@ -206,7 +205,7 @@ void main() {
     scans.add('12000002');
     await tester.pump();
     expect(requests.length, 1);
-    expect(find.text('Упаковка 12000002'), findsOneWidget);
+    expect(find.text('12000002'), findsOneWidget);
     await tester.tap(find.text('Отмена'));
     await tester.pump();
     scans.add('1500000001');
@@ -229,7 +228,7 @@ void main() {
       'handoff, tab change, logout and unknown tara require a fresh scan',
       (tester) async {
     final scans = StreamController<String>.broadcast(sync: true);
-    final requests = <Uri>[];
+    final requests = <(int, int)>[];
     Future<void> show({bool active = true, int user = 1}) async {
       await tester.pumpWidget(MaterialApp(
           home: tars(
@@ -237,8 +236,8 @@ void main() {
         userId: user,
         scans: scans.stream,
         loadCatalog: () async => {1: 'A'},
-        sendAssignment: (uri) async {
-          requests.add(uri);
+        sendAssignment: (package, container) async {
+          requests.add((package, container));
           return assignmentResponse(1);
         },
       )));
@@ -289,9 +288,8 @@ void main() {
         home: tars(
       scans: scans.stream,
       loadCatalog: () async => {1: 'A', 2: 'B'},
-      sendAssignment: (uri) => uri.queryParameters['id'] == '1'
-          ? delayed.future
-          : Future.value(assignmentResponse(2)),
+      sendAssignment: (package, container) =>
+          package == 1 ? delayed.future : Future.value(assignmentResponse(2)),
     )));
     await tester.pumpAndSettle();
     for (final code in ['1500000001', '12000001', '1500000002', '12000002']) {
@@ -317,10 +315,9 @@ void main() {
         home: tars(
       scans: scans.stream,
       loadCatalog: () async => {1: 'А-12', 2: 'Б-04'},
-      sendAssignment: (uri) async {
-        expect(uri.path, '/setmtara');
-        final id = int.parse(uri.queryParameters['id']!);
-        pairs.add((id, int.parse(uri.queryParameters['mtaraid']!)));
+      sendAssignment: (package, container) async {
+        final id = package;
+        pairs.add((id, container));
         return pairs.length == 1 ? first.future : assignmentResponse(id);
       },
     )));
@@ -328,7 +325,7 @@ void main() {
     scans.add('12000001\r\n');
     scans.add('12000001');
     await tester.pump();
-    expect(find.text('Упаковка 12000001'), findsOneWidget);
+    expect(find.text('12000001'), findsOneWidget);
     expect(pairs, isEmpty);
 
     scans.add('1500000001');
@@ -339,12 +336,12 @@ void main() {
     expect(pairs, [(1, 1)]);
     scans.add('12000002');
     await tester.pump();
-    expect(find.text('Упаковка 12000002'), findsOneWidget);
+    expect(find.text('12000002'), findsOneWidget);
     first.complete(assignmentResponse(1));
     await tester.pump();
     expect(find.text('Упаковка 12000001 → тара «А-12». Ответ сервера получен.'),
         findsOneWidget);
-    expect(find.text('Упаковка 12000002'), findsOneWidget);
+    expect(find.text('12000002'), findsOneWidget);
     scans.add('1500000002');
     await tester.pump();
     expect(pairs, [(1, 1), (2, 2)]);
@@ -365,14 +362,14 @@ void main() {
       'unknown container and second package keep the first package; cancellation and idle discard it',
       (tester) async {
     final scans = StreamController<String>.broadcast(sync: true);
-    final requests = <Uri>[];
+    final requests = <(int, int)>[];
     await tester.pumpWidget(MaterialApp(
         home: tars(
       scans: scans.stream,
       loadCatalog: () async => {1: 'А-12'},
-      sendAssignment: (uri) async {
-        requests.add(uri);
-        return assignmentResponse(int.parse(uri.queryParameters['id']!));
+      sendAssignment: (package, container) async {
+        requests.add((package, container));
+        return assignmentResponse(package);
       },
     )));
     await tester.pumpAndSettle();
@@ -384,11 +381,11 @@ void main() {
     scans.add('1500000009');
     await tester.pump();
     expect(find.textContaining('Тара не найдена'), findsOneWidget);
-    expect(find.text('Упаковка 12000001'), findsOneWidget);
+    expect(find.text('12000001'), findsOneWidget);
     expect(requests, isEmpty);
     scans.add('1500000001');
     await tester.pump();
-    expect(requests.single.queryParameters['id'], '1');
+    expect(requests.single.$1, 1);
 
     scans.add('12000002');
     await tester.pump();
@@ -399,7 +396,7 @@ void main() {
     await tester.pump(const Duration(seconds: 59));
     scans.add('1500000009');
     await tester.pump(const Duration(seconds: 59));
-    expect(find.text('Упаковка 12000003'), findsOneWidget);
+    expect(find.text('12000003'), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
     expect(
         find.textContaining('Упаковка 12000003 не назначена'), findsOneWidget);
@@ -415,7 +412,7 @@ void main() {
       'waiting package is cleared on tab change, user change or pause; timeout does not retry a write',
       (tester) async {
     final scans = StreamController<String>.broadcast(sync: true);
-    final requests = <Uri>[];
+    final requests = <(int, int)>[];
     final delayed = Completer<http.Response>();
     Future<void> show({bool active = true, int user = 1}) async {
       await tester.pumpWidget(MaterialApp(
@@ -424,8 +421,8 @@ void main() {
         userId: user,
         scans: scans.stream,
         loadCatalog: () async => {1: 'А-12'},
-        sendAssignment: (uri) {
-          requests.add(uri);
+        sendAssignment: (package, container) {
+          requests.add((package, container));
           return delayed.future;
         },
       )));
@@ -478,8 +475,8 @@ void main() {
         home: tars(
       scans: scans.stream,
       loadCatalog: () async => {1: 'А', 2: 'Б'},
-      sendAssignment: (uri) {
-        pairs.add((uri.queryParameters['id'], uri.queryParameters['mtaraid']));
+      sendAssignment: (package, container) {
+        pairs.add(('$package', '$container'));
         return pairs.length == 1 ? first.future : second.future;
       },
     )));
@@ -495,7 +492,7 @@ void main() {
     }
     await tester.pump();
     expect(pairs, [('1', '1')]);
-    expect(find.text('Упаковка 12000003'), findsOneWidget);
+    expect(find.text('12000003'), findsOneWidget);
     first.complete(assignmentResponse(99)); // Response for a different package.
     await tester.pump();
     expect(pairs, [('1', '1'), ('2', '2')]);
@@ -527,7 +524,7 @@ void main() {
           child: tars(
             scans: scans.stream,
             loadCatalog: () async => {1: 'А-12'},
-            sendAssignment: (uri) => uri.queryParameters['id'] == '1'
+            sendAssignment: (package, container) => package == 1
                 ? first.future
                 : Future.value(assignmentResponse(2)),
           ),
@@ -570,6 +567,96 @@ void main() {
       await tester.pumpAndSettle();
       expect(screenColor(), idle);
       expect(find.text('Заказ 15'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await scans.close();
+    });
+  }
+
+  for (final (size, fontScale) in [
+    (const Size(240, 320), 1.0),
+    (const Size(320, 240), 1.0),
+    (const Size(320, 480), 1.0),
+    (const Size(320, 480), 2.0),
+    (const Size(640, 360), 1.3),
+    (const Size(800, 1280), 1.0),
+    (const Size(1280, 800), 1.0),
+  ]) {
+    testWidgets(
+        'tara and receipt fit above navigation at $size, font $fontScale',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final scans = StreamController<String>.broadcast(sync: true);
+      final next = Completer<http.Response>();
+      final page = tars(
+        scans: scans.stream,
+        loadCatalog: () async => {1: 'К 210'},
+        sendAssignment: (package, _) async => package == 35
+            ? http.Response(
+                '[{"ID":35,"MAGAZINE_ID":128007,"CONCATENATION":"U35"}]', 200)
+            : next.future,
+      );
+      await tester.pumpWidget(MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            padding: const EdgeInsets.only(top: 24, bottom: 16),
+            textScaler: TextScaler.linear(fontScale),
+          ),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: page,
+          bottomNavigationBar: BottomNavigationBar(items: const [
+            BottomNavigationBarItem(icon: Icon(Icons.inventory), label: 'Тары'),
+            BottomNavigationBarItem(icon: Icon(Icons.menu), label: 'Меню'),
+          ]),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final nav = tester.getRect(find.byType(BottomNavigationBar));
+      void expectVisible(String text) {
+        final finder = find.text(text);
+        final rect = tester.getRect(finder);
+        expect(rect.top, greaterThanOrEqualTo(24), reason: text);
+        expect(rect.left, greaterThanOrEqualTo(-.01), reason: text);
+        expect(rect.right, lessThanOrEqualTo(size.width + .01), reason: text);
+        expect(rect.bottom, lessThanOrEqualTo(nav.top + .01), reason: text);
+        expect(finder.hitTestable(), findsOneWidget, reason: text);
+      }
+
+      scans.add('1500000001');
+      scans.add('12000035');
+      await tester.pumpAndSettle();
+      scans.add('12000036');
+      await tester.pump();
+      for (final text in [
+        'К 210',
+        'Завершить',
+        'Заказ 128007',
+        'U35',
+        'В очереди: 1'
+      ]) {
+        expectVisible(text);
+      }
+      expect(
+          tester
+              .state<ScrollableState>(find.descendant(
+                  of: find.byType(tars), matching: find.byType(Scrollable)))
+              .position
+              .maxScrollExtent,
+          0);
+      next.complete(assignmentResponse(36));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Завершить'));
+      await tester.pump();
+      scans.add('12000035');
+      await tester.pump();
+      expectVisible('12000035');
+      expectVisible('Теперь отсканируйте тару');
+      expectVisible('Отмена');
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await scans.close();

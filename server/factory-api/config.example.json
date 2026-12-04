@@ -1,0 +1,23 @@
+{
+  "lanAddress": "172.16.4.104",
+  "lanPort": 3444,
+  "tunnelPort": 3445,
+  "sessionDays": 30,
+  "sessionDb": "C:\\GNSkladWarehouse\\photo-config\\factory-sessions.db",
+  "tls": {
+    "certFile": "C:\\GNSkladWarehouse\\photo-config\\server-cert.pem",
+    "keyFile": "C:\\GNSkladWarehouse\\photo-config\\server-key.pem"
+  },
+  "media": {
+    "origin": "https://172.16.4.104:3443",
+    "caFile": "C:\\GNSkladWarehouse\\photo-config\\factory-trusted-ca.pem",
+    "token": ""
+  },
+  "firebird": {
+    "host": "172.16.6.155",
+    "port": 3050,
+    "database": "/usr/interbase/db/resurs.gdb",
+    "lookupUser": "",
+    "lookupPassword": ""
+  }
+}
