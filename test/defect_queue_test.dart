@@ -89,7 +89,9 @@ void main() {
     await q.recover();
     final source = await File('${temp.path}/photo.png').writeAsBytes(base64Decode(
         'iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVR4nGP4z8AAQVDqPwMDAEHSBfsl0XwmAAAAAElFTkSuQmCC'));
-    final job = await q.stage('125109', 0, source, detail: 'ZR_К');
+    final captured = DateTime.now().millisecondsSinceEpoch - 60000;
+    final job = await q.stage('125109', 0, source,
+        detail: 'ZR_К', capturedAt: captured);
     await q.confirm([job]);
     await q.drain();
     expect(await q.jobs(), isEmpty);
@@ -98,10 +100,18 @@ void main() {
     expect(await DefectPhotos.list(order: '111111', detail: 'ZR_К'), isEmpty);
     expect(photo['iddetal'], 'ZR_К');
     expect((await DefectPhotos.read(photo['id'] as int)).take(2), [255, 216]);
+    await DefectPhotos.remove(photo['id'] as int);
+    expect(await DefectPhotos.list(order: '125109'), isEmpty);
+    final old = await q.stage('125109', 0, source,
+        detail: 'ZR_К',
+        capturedAt: captured - const Duration(days: 1).inMilliseconds);
+    await q.confirm([old]);
+    await q.drain();
+    final expired = (await DefectPhotos.list(order: '125109')).single;
     await expectLater(
-        DefectPhotos.remove(photo['id'] as int),
+        DefectPhotos.remove(expired['id'] as int),
         throwsA(isA<PhotoProblem>()
-            .having((e) => e.message, 'policy', contains('разрешение'))));
+            .having((e) => e.message, 'policy', contains('24 часов'))));
     q.dispose();
   }, skip: Platform.environment['WAREHOUSE_TEST_JS'] == null);
 }

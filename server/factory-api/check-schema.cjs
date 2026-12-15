@@ -47,6 +47,11 @@ async function statements() {
     ['GET', '/v2/containers', {}],
     ['POST', '/v2/assignments', {}, { package: 1, container: 1 }],
     ['GET', '/v2/glass-detail', { order: '111111', article: 'fixture' }],
+    ['GET', '/v2/internal-defects/details', { id: '123' }],
+    ['GET', '/v2/internal-defects/details', { order: '111111' }],
+    ['POST', '/v2/internal-defects', {}, {
+      order: 111111, detailId: 123, comment: 'fixture', repairable: false, requestId: 'b'.repeat(32),
+    }],
     ['GET', '/v2/defects', {}],
     ['DELETE', '/v2/defects/1', {}],
     [

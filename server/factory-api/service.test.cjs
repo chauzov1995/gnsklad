@@ -68,7 +68,11 @@ test('only direct trusted LAN can issue a session; same actor outside; revoke, r
   assert.equal((await post(lan)).status, 403);
   peer = true;
   assert.equal((await use(wan, '/v2/operations')).status, 401);
+  const details = '/v2/internal-defects/details?order=111111';
+  assert.equal((await use(lan, details)).status, 401);
   const a = await (await post(lan)).json();
+  assert.equal((await use(lan, details, a.token)).status, 200);
+  assert.equal((await use(wan, details, a.token)).status, 200);
   assert.equal((await use(wan, '/v2/operations', a.token)).status, 200);
   assert.deepEqual([actor.id, actor.device], [42, device]);
   assert.equal((await use(wan, '/sql', a.token)).status, 404);
@@ -91,6 +95,82 @@ test('only direct trusted LAN can issue a session; same actor outside; revoke, r
   const c = await (await post(lan)).json();
   now += 1001;
   assert.equal((await use(wan, '/v2/operations', c.token)).status, 401);
+});
+test('internal defects use exact part or order and never write glass records', async () => {
+  const actor = { id: 42 };
+  const records = [
+    { ID: 123, CUSTOMID: 111111, NAME: 'Полка', POSITIO_LETTER: 'H', POSITIO: 0, PRIM: null },
+    { ID: 124, CUSTOMID: 111111, NAME: 'Полка', POSITIO_LETTER: 'H', POSITIO: 0, PRIM: 'Верхняя' },
+  ];
+  const calls = [];
+  const lookup = (query, method = 'GET') =>
+    dispatch(actor, method, '/v2/internal-defects/details', query, null, async (user, fn) => {
+      assert.equal(user, actor);
+      return fn(async (sql, params) => {
+        assert.match(sql, /^SELECT M.ID, M.CUSTOMID, M.NAME, M.PRIM, M.POSITIO_LETTER, M.POSITIO FROM MKONSTR M WHERE /);
+        calls.push([sql.split('WHERE ')[1], params]);
+        return records.filter(r => (sql.includes('M.ID = ?') ? r.ID : r.CUSTOMID) === params[0]);
+      });
+    });
+  assert.deepEqual(await lookup({ order: '111111' }), records);
+  assert.deepEqual(await lookup({ id: '124' }), [records[1]]);
+  assert.deepEqual(await lookup({ id: '999999999' }), []);
+  for (const q of [{}, { id: '123', order: '111111' }, { id: '12', actor: 123 },
+    { order: '123' }, { order: '111111 OR 1=1' }, { id: '3000000001' },
+    { id: '0' }, { id: '-2' }, { id: '1.2' }]) {
+    await assert.rejects(lookup(q), { status: 400 });
+  }
+  await assert.rejects(lookup({ id: '123' }, 'POST'), { status: 404 });
+  assert.deepEqual(calls, [
+    ['M.CUSTOMID = ? ORDER BY M.POSITIO_LETTER, M.POSITIO, M.NAME, M.ID', [111111]],
+    ['M.ID = ?', [124]],
+    ['M.ID = ?', [999999999]],
+  ]);
+});
+test('internal defects validate the draft and bind only the logged-in employee', async () => {
+  const draft = { order: 111111, detailId: 123, repairable: false, comment: "  Скол 'А'  ", requestId: 'c'.repeat(32) };
+  const calls = [];
+  const create = (b) => dispatch({ id: 42 }, 'POST', '/v2/internal-defects', {}, b,
+    async (actor, work) => work(async (sql, params) => {
+      assert.equal(actor.id, 42);
+      assert.match(sql, /^INSERT INTO MAGAZINEZAM\s+\(MAGAZINEID, MKONSTR_ID, FINDUSERID, INSERTUSER, PRIM, DATEINSERT, MERA\)/);
+      assert.match(sql, /WHERE M.ID = \? AND M.CUSTOMID = \?/);
+      assert.doesNotMatch(sql, /Скол/);
+      calls.push(params);
+      return { ID: calls.length };
+    }));
+  for (const change of [
+    { order: '111111' }, { detailId: -1 }, { detailId: [1] }, { repairable: 1 },
+    { comment: '  \n' }, { comment: '🚧' }, { comment: 'Я'.repeat(256) }, { comment: 'x\0' },
+    { requestId: '' }, { mera: 206 }, { userId: 7 }, { insertUser: 7 }, { flagOK: 1 },
+  ]) await assert.rejects(create({ ...draft, ...change }), { status: 400 });
+  assert.deepEqual(await create(draft), { id: 1 });
+  assert.deepEqual(await create({ ...draft, repairable: true }), { id: 2 });
+  assert.deepEqual(calls, [
+    [42, 42, "Скол 'А'", 205, 123, 111111],
+    [42, 42, "Скол 'А'", 206, 123, 111111],
+  ]);
+});
+test('one internal request cannot race, change actor, or repeat after an uncertain commit', async (t) => {
+  const sessions = sessionStore(':memory:', 60000);
+  t.after(() => sessions.close());
+  const draft = { requestId: 'd'.repeat(32), detailId: 99 };
+  const { promise, resolve } = Promise.withResolvers();
+  let calls = 0;
+  const submit = (body, id = 42) =>
+    sessions.internalDefect({ id }, body, () => { calls++; return promise; });
+  const first = submit(draft);
+  await assert.rejects(submit(draft), /request_unconfirmed/);
+  resolve({ id: 7 });
+  assert.deepEqual(await first, { id: 7 });
+  assert.deepEqual(await submit(draft), { id: 7 });
+  await assert.rejects(submit(draft, 43), /request_conflict/);
+  await assert.rejects(submit({ ...draft, detailId: 98 }), /request_conflict/);
+  const another = { ...draft, requestId: 'e'.repeat(32) };
+  await assert.rejects(sessions.internalDefect({ id: 42 }, another,
+    async () => { throw Error('lost commit response'); }), /lost commit response/);
+  await assert.rejects(submit(another), /request_unconfirmed/);
+  assert.equal(calls, 1);
 });
 test('date bounds, employee workplace and parameters are selected on the server', async () => {
   let sql,

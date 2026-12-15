@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:qr_code_scanner_plus/qr_code_scanner_plus.dart';
 
 class QRScanPage extends StatefulWidget {
+  const QRScanPage({super.key, this.title = 'Сканер QR-кода'});
+  final String title;
+
   @override
-  _QRScanPageState createState() => _QRScanPageState();
+  State<QRScanPage> createState() => _QRScanPageState();
 }
 
 class _QRScanPageState extends State<QRScanPage> {
@@ -23,13 +26,20 @@ class _QRScanPageState extends State<QRScanPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('Сканер QR-кода')),
+      appBar: AppBar(title: Text(widget.title)),
       body: Column(
         children: [
           Expanded(
             flex: 4,
             child: QRView(
               key: qrKey,
+              onPermissionSet: (_, granted) {
+                if (!granted && mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('Разрешите доступ к камере в настройках приложения.'),
+                  ));
+                }
+              },
               overlay: QrScannerOverlayShape(
                 borderColor: Colors.red,          // Цвет рамки
                 borderRadius: 10,                 // Скругление углов
@@ -53,6 +63,10 @@ class _QRScanPageState extends State<QRScanPage> {
   void _onQRViewCreated(QRViewController controller) {
     this.controller = controller;
     controller.scannedDataStream.listen((scanData) {
+      if (!mounted || scannedData != null || scanData.code == null ||
+          ModalRoute.isCurrentOf(context) != true) {
+        return;
+      }
       controller.pauseCamera();
       setState(() {
         scannedData = scanData.code;

@@ -7,14 +7,21 @@ class AppSection {
   final int id;
   final String label;
   final IconData icon;
-  const AppSection(this.id, this.label, this.icon);
+  final String? shortLabel;
+  const AppSection(this.id, this.label, this.icon, {this.shortLabel});
+
+  String get panelLabel => shortLabel ?? label;
 }
+
+const glassDefectsSection = AppSection(3, 'Брак стекла', Icons.error_outlined);
 
 const appSections = [
   AppSection(0, 'Поставщики', Icons.business_center),
   AppSection(1, 'Фурнитура', Icons.hardware),
   AppSection(2, 'Тары', Icons.shopping_basket_outlined),
-  AppSection(3, 'Брак', Icons.error_outlined),
+  glassDefectsSection,
+  AppSection(6, 'Внутренние браки', Icons.fact_check_outlined,
+      shortLabel: 'Внутр. брак'),
   AppSection(5, 'Операции', Icons.build),
 ];
 

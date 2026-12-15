@@ -268,5 +268,34 @@ test(
     assert.equal((await cancel(88))[0].DELETED_COUNT, 0);
     isql('DELETE FROM MICQLOG WHERE ID=89;');
     assert.equal((await cancel(88))[0].DELETED_COUNT, 1);
+
+    const route = '/v2/internal-defects';
+    const parts = await api('GET', route + '/details?order=111111');
+    assert.deepEqual(parts, await api('GET', route + '/details?id=123'));
+    assert.equal(parts[0].ID, 123);
+    const draft = {
+      requestId: randomBytes(16).toString('hex'), order: 111111,
+      detailId: 123, comment: "  Скол 'слева'\nна кромке  ", repairable: true,
+    };
+    const create = (b, who) => api('POST', route, b, who);
+    await assert.rejects(create({ ...draft, order: 111112 }), { status: 409 });
+    await assert.rejects(create({ ...draft, detailId: 124 }), { status: 409 });
+    await assert.rejects(create({ ...draft, userId: 7 }), { status: 400 });
+    const saved = await create(draft);
+    assert.ok(saved.id > 0);
+    assert.deepEqual(await create(draft), saved);
+    await assert.rejects(create(draft, canceller), { status: 409 });
+    await assert.rejects(create({ ...draft, repairable: false }), { status: 409 });
+    const secondInternal = await create({ ...draft, requestId: randomBytes(16).toString('hex'),
+      repairable: false, comment: 'Я'.repeat(255) }, canceller);
+    const internal = await read(
+      'SELECT ID,MAGAZINEID,MKONSTR_ID,FINDUSERID,INSERTUSER,PRIM,MERA,USERGROUPID,USERID,MPRETENTYPEID,MOPERID,BLANKN,FLAGOK ' +
+      'FROM MAGAZINEZAM WHERE MKONSTR_ID IS NOT NULL AND DATEINSERT=CURRENT_DATE ORDER BY ID');
+    const common = { MAGAZINEID: 111111, MKONSTR_ID: 123, USERGROUPID: null, USERID: null,
+      MPRETENTYPEID: null, MOPERID: null, BLANKN: null, FLAGOK: null };
+    assert.deepEqual(internal, [
+      { ...common, ID: saved.id, FINDUSERID: 42, INSERTUSER: 42, PRIM: draft.comment.trim(), MERA: 206 },
+      { ...common, ID: secondInternal.id, FINDUSERID: 43, INSERTUSER: 43, PRIM: 'Я'.repeat(255), MERA: 205 },
+    ]);
   },
 );

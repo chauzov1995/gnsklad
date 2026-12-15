@@ -21,6 +21,7 @@ import 'factory_api.dart';
 
 import 'QRScanPage.dart';
 import 'brak_delete.dart';
+import 'navigation_settings.dart' show glassDefectsSection;
 
 // Define a custom Form widget.
 class brak extends StatefulWidget {
@@ -512,7 +513,7 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
         appBar: AppBar(
-          title: Text("Брак"),
+          title: Text(glassDefectsSection.label),
           actions: [
             IconButton(
               icon: Icon(Icons.qr_code),

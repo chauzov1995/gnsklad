@@ -10,22 +10,25 @@ import 'gallery_screen.dart';
 
 class camera_screen_sklad extends StatefulWidget {
   final List<CameraDescription> cameras;
-  String name;
-  int politon = 0;
-  bool brak = false;
-  String iddetal = "";
+  final String name;
+  final int politon;
+  final bool brak;
+  final String iddetal;
+  // Return temporary images to the form without touching either delivery queue.
+  final bool draftOnly;
 
-  camera_screen_sklad(
+  const camera_screen_sklad(
       {Key? key,
       required this.name,
       required this.cameras,
       this.politon = 0,
       this.brak = false,
+      this.draftOnly = false,
       this.iddetal = ""})
       : super(key: key);
 
   @override
-  _camera_screen_skladState createState() => _camera_screen_skladState();
+  State<camera_screen_sklad> createState() => _camera_screen_skladState();
 }
 
 class _camera_screen_skladState extends State<camera_screen_sklad> {
@@ -68,6 +71,10 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
 
   final List<PhotoJob> staged = [];
   Future<void> remember(File f, {int? capturedAt}) async {
+    if (widget.draftOnly) {
+      capturedImages.add(f);
+      return;
+    }
     final job = await queue.stage(widget.name, widget.politon, f,
         capturedAt: capturedAt, detail: widget.brak ? widget.iddetal : null);
     staged.add(job);
@@ -75,10 +82,11 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
   }
 
   void cameraError() {
-    if (mounted)
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text(
               'Не удалось сохранить снимок. Проверьте свободное место на устройстве.')));
+    }
   }
 
   Future<void> pickImages() async {
@@ -86,9 +94,9 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
     setState(() => animphoto = true);
     try {
       final result = await FilePicker.platform.pickFiles(
-          type: widget.brak ? FileType.image : FileType.custom,
+          type: widget.brak || widget.draftOnly ? FileType.image : FileType.custom,
           allowedExtensions:
-              widget.brak ? null : ['jpg', 'jpeg', 'png', 'webp'],
+              widget.brak || widget.draftOnly ? null : ['jpg', 'jpeg', 'png', 'webp'],
           allowMultiple: true);
       for (final path in result?.paths ?? <String?>[]) {
         if (path != null) await remember(File(path));
@@ -114,7 +122,7 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
         final capturedAt = DateTime.now().millisecondsSinceEpoch;
         final picture = await _controller.takePicture();
         await remember(File(picture.path), capturedAt: capturedAt);
-        if (!widget.brak) {
+        if (!widget.brak && !widget.draftOnly) {
           try {
             await File(picture.path).delete();
           } on FileSystemException {/* OS cache cleanup */}
@@ -150,7 +158,7 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
               style: TextButton.styleFrom(
                 textStyle: Theme.of(context).textTheme.labelLarge,
               ),
-              child: Text('Сохранить и закрыть'),
+              child: Text(widget.draftOnly ? 'Добавить к браку' : 'Сохранить и закрыть'),
               onPressed: () {
                 Navigator.pop(context, true);
               },
@@ -171,12 +179,16 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
           }
           if (animphoto) return;
           bool shouldPop = true;
-          if (!capturedImages.isEmpty) {
+          if (capturedImages.isNotEmpty) {
             shouldPop = await _showBackDialog() ?? false;
           }
-          if (shouldPop) await queue.confirm(staged);
+          if (shouldPop && !widget.draftOnly) await queue.confirm(staged);
           if (context.mounted && shouldPop) {
-            Navigator.pop(context);
+            if (widget.draftOnly) {
+              Navigator.pop(context, capturedImages);
+            } else {
+              Navigator.pop(context);
+            }
           }
         },
         child: Scaffold(
@@ -187,6 +199,13 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
                   child: FutureBuilder<void>(
                 future: _initializeControllerFuture,
                 builder: (context, snapshot) {
+                  if (snapshot.hasError && widget.draftOnly) {
+                    return const Center(child: Text(
+                      'Камера недоступна. Можно выбрать фото из галереи.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white),
+                    ));
+                  }
                   if (snapshot.connectionState == ConnectionState.done) {
                     // If the Future is complete, display the preview.
                     return SizedBox(
@@ -211,15 +230,15 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
                                 curve: Curves.fastOutSlowIn,
 
                                 child: animphoto
-                                    ? const Center(
+                                    ? Center(
                                         child: Column(
                                           mainAxisSize: MainAxisSize.min,
                                           children: [
-                                            Icon(Icons.cloud_upload,
+                                            Icon(widget.draftOnly ? Icons.photo_camera : Icons.cloud_upload,
                                                 size: 75, color: Colors.black),
                                             Text(
-                                              "Отправка на сервер",
-                                              style: TextStyle(fontSize: 18),
+                                              widget.draftOnly ? "Добавление фото" : "Отправка на сервер",
+                                              style: const TextStyle(fontSize: 18),
                                             )
                                           ],
                                         ),
@@ -260,6 +279,10 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
                         }
 
                         if (animphoto) return;
+                        if (widget.draftOnly) {
+                          Navigator.pop(context, capturedImages);
+                          return;
+                        }
                         setState(() {
                           animphoto = true;
                         });
@@ -302,6 +325,7 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
                                 builder: (context) => GalleryScreen(
                                     images: capturedImages,
                                     onDelete: (file) async {
+                                      if (widget.draftOnly) return;
                                       final job = staged.singleWhere(
                                           (j) => j.draft.path == file.path);
                                       await queue.discardDraft(job);

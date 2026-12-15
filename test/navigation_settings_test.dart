@@ -24,10 +24,13 @@ void main() {
     )));
     expect(tester.takeException(), isNull);
     final operations = find.widgetWithText(ListTile, 'Операции');
+    await tester.scrollUntilVisible(operations, 100);
     expect(tester.widget<ListTile>(operations).enabled, isFalse);
+    await tester.scrollUntilVisible(
+        find.widgetWithText(ListTile, 'Поставщики'), -100);
     await tester.tap(find.byTooltip('Убрать с панели').first);
     await tester.pump();
-    await tester.ensureVisible(operations);
+    await tester.scrollUntilVisible(operations, 100);
     await tester.tap(operations);
     await tester.pump();
     expect(find.text('На нижней панели (4/4)'), findsOneWidget);
@@ -39,11 +42,11 @@ void main() {
         .take(4)
         .map((tile) => (tile.title as Text).data)
         .toList();
-    expect(selectedTitles, ['Фурнитура', 'Тары', 'Операции', 'Брак']);
+    expect(selectedTitles, ['Фурнитура', 'Тары', 'Операции', 'Брак стекла']);
+    await tester.scrollUntilVisible(find.text('На нижней панели (4/4)'), -100);
     for (var i = 0; i < 3; i++) {
-      await tester.ensureVisible(find.byTooltip('Убрать с панели').first);
       await tester.tap(find.byTooltip('Убрать с панели').first);
-      await tester.pump();
+      await tester.pumpAndSettle();
     }
     expect(
         tester

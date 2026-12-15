@@ -19,9 +19,11 @@ class DefectPhotos {
   static Future<void> upload(PhotoJob job) async {
     final meta = jsonDecode(await job.source.readAsString());
     final detail = meta['detail'] as String;
+    // Imported photos and older queue entries only have the local staging time.
+    final capturedAt = (meta['capturedAt'] as int?) ?? job.created;
     final expected = (await sha256.bind(job.file.openRead()).first).toString();
     final data = jsonDecode(utf8.decode(await PhotoApi.request(
-        '/v1/defects/orders/${job.order}/${job.id}?detail=${Uri.encodeQueryComponent(detail)}&capturedAt=${job.created}',
+        '/v1/defects/orders/${job.order}/${job.id}?detail=${Uri.encodeQueryComponent(detail)}&capturedAt=$capturedAt',
         file: job.file,
         owner: meta['actor'] as int?)));
     if (data['saved'] != true ||

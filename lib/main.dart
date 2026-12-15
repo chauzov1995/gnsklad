@@ -12,6 +12,7 @@ import 'package:gnsklad/tehhclass.dart';
 import 'package:gnsklad/update_service.dart';
 
 import 'brak.dart';
+import 'internal_defects.dart';
 import 'device_journal.dart';
 import 'defect_photos.dart';
 import 'supplier_documents.dart';
@@ -54,6 +55,9 @@ class MyApp extends StatelessWidget {
         // Notice that the counter didn't reset back to zero; the application
         // is not restarted.
         primarySwatch: Colors.blue,
+        bottomNavigationBarTheme: const BottomNavigationBarThemeData(
+          selectedItemColor: Color(0xFFFF283D),
+        ),
       ),
       home: MyHomePage(title: 'Склад: Поставщики'),
     );
@@ -209,6 +213,11 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // «Брак стекла» занимает около 6 em. Учитываем и вкладку «Меню».
+    final tabWidth = MediaQuery.sizeOf(context).width / (_sections.length + 1);
+    final labelSize = _sections.contains(glassDefectsSection.id)
+        ? (tabWidth / 6).clamp(10.0, 14.0)
+        : 14.0;
     return Scaffold(
       body: Column(children: [
         ValueListenableBuilder<FactoryAccess>(
@@ -270,17 +279,26 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
                         child: OrderOperationPage())
                   else
                     const SizedBox.shrink(),
+                  if (tehhclass.user_nik.isNotEmpty)
+                    InternalDefectsPage(
+                      active: tehhclass.selectedIndex == 6,
+                      cameras: _cameras,
+                    )
+                  else
+                    const SizedBox.shrink(),
                 ],
                 index:
                     tehhclass.user_nik.isEmpty ? 4 : tehhclass.selectedIndex)),
       ]),
       bottomNavigationBar: BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
+        selectedFontSize: labelSize,
+        unselectedFontSize: labelSize.clamp(10.0, 12.0),
         items: <BottomNavigationBarItem>[
           for (final id in _sections)
             BottomNavigationBarItem(
               icon: Icon(appSections.firstWhere((s) => s.id == id).icon),
-              label: appSections.firstWhere((s) => s.id == id).label,
+              label: appSections.firstWhere((s) => s.id == id).panelLabel,
             ),
           const BottomNavigationBarItem(
             icon: Icon(Icons.menu),
@@ -290,7 +308,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         currentIndex: _sections.contains(tehhclass.selectedIndex)
             ? _sections.indexOf(tehhclass.selectedIndex)
             : _sections.length,
-        selectedItemColor: Colors.amber[800],
         onTap: (index) =>
             _onItemTapped(index == _sections.length ? 4 : _sections[index]),
       ),

@@ -11,7 +11,37 @@ function sessionStore(file, lifetimeMs, now = Date.now) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS sessions (digest TEXT PRIMARY KEY, device TEXT NOT NULL UNIQUE, id INTEGER NOT NULL, login TEXT NOT NULL, expires INTEGER NOT NULL)',
   );
+  // Both LAN and tunnel listeners share this store. Reserve the request before
+  // calling Firebird so even a restart during commit cannot cause a second INSERT.
+  db.exec('CREATE TABLE IF NOT EXISTS internal_defect_requests (request TEXT PRIMARY KEY, digest TEXT NOT NULL, defect_id INTEGER)');
   return {
+    async internalDefect(actor, body, save) {
+      const request = body?.requestId;
+      check(typeof request === 'string' && /^[a-f0-9]{32}$/.test(request));
+      const digest = hash(JSON.stringify([actor.id, Object.entries(body).sort(([a],[b]) => a.localeCompare(b))]));
+      const reserved = db.prepare(
+        'INSERT OR IGNORE INTO internal_defect_requests(request, digest) VALUES (?,?)',
+      ).run(request, digest);
+      if (!reserved.changes) {
+        const old = db.prepare('SELECT digest, defect_id FROM internal_defect_requests WHERE request=?').get(request);
+        check(old.digest === digest, 409, 'request_conflict');
+        check(old.defect_id, 409, 'request_unconfirmed');
+        return { id: old.defect_id };
+      }
+      let result;
+      try {
+        result = await save();
+      } catch (error) {
+        // A timeout or interrupted commit is ambiguous. Never retry it blindly.
+        if (error instanceof ApiError && (error.status < 500 || error.message === 'busy' ||
+            error.message === 'internal_not_saved')) {
+          db.prepare('DELETE FROM internal_defect_requests WHERE request=?').run(request);
+        }
+        throw error;
+      }
+      db.prepare('UPDATE internal_defect_requests SET defect_id=? WHERE request=?').run(result.id, request);
+      return result;
+    },
     issue(user, device) {
       const token = randomBytes(32).toString('base64url'),
         expires = now() + lifetimeMs;
@@ -130,13 +160,16 @@ function handler({ lan, trustedPeer, directory, sessions, media, execute }) {
         return await media(req, res, url, actor, readJson);
       }
       const body = req.method === 'POST' ? await readJson(req) : null;
-      const result = await business(
+      const run = () => business(
         actor,
         req.method,
         url.pathname,
         Object.fromEntries(url.searchParams),
         body,
       );
+      const result = req.method === 'POST' && url.pathname === '/v2/internal-defects'
+        ? await sessions.internalDefect(actor, body, run)
+        : await run();
       return json(res, 200, result);
     } catch (e) {
       if (!(e instanceof ApiError))

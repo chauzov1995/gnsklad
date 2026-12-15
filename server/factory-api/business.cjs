@@ -3,6 +3,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { appendNotes, cancelNotes } = require('./defect-notes.cjs');
+// MAGAZINEZAM.PRIM is VARCHAR(255) WIN1251. Never silently replace characters.
+const primAlphabet = new Set(
+  new TextDecoder('windows-1251').decode(Uint8Array.from({ length: 256 }, (_, i) => i)),
+);
+primAlphabet.delete('\uFFFD');
 const sql = Object.fromEntries(
   [
     'operations',
@@ -190,6 +195,56 @@ async function dispatch(actor, method, pathname, query, body, transact) {
       ]),
     );
   }
+  if (match('GET', /^\/v2\/internal-defects\/details$/)) {
+    fields(query, ['id', 'order']);
+    check(Object.keys(query).length === 1);
+    const select =
+      'SELECT M.ID, M.CUSTOMID, M.NAME, M.PRIM, M.POSITIO_LETTER, M.POSITIO FROM MKONSTR M WHERE ';
+    if (query.id !== undefined) {
+      check(/^[1-9]\d{0,8}$/.test(query.id));
+      return transact(actor, (q) => q(select + 'M.ID = ?', [Number(query.id)]));
+    }
+    const order = orderNumber(query.order);
+    return transact(actor, (q) =>
+      q(select + 'M.CUSTOMID = ? ORDER BY M.POSITIO_LETTER, M.POSITIO, M.NAME, M.ID', [order]),
+    );
+  }
+  if (match('POST', /^\/v2\/internal-defects$/)) {
+    fields(query, []);
+    fields(body, ['order', 'detailId', 'comment', 'repairable', 'requestId']);
+    check(Number.isSafeInteger(body.order) && Number.isSafeInteger(body.detailId));
+    const order = orderNumber(body.order);
+    const detail = positive(body.detailId);
+    check(typeof body.repairable === 'boolean');
+    check(typeof body.requestId === 'string' && /^[a-f0-9]{32}$/.test(body.requestId));
+    check(typeof body.comment === 'string' && !body.comment.includes('\0'));
+    const comment = body.comment.trim();
+    check(comment.length > 0 && comment.length <= 255);
+    check([...comment].every((c) => primAlphabet.has(c)), 400, 'unsupported_comment');
+    // Keep the five downstream processing fields unset. The detail and its
+    // order must still match at the instant of the INSERT.
+    let committing = false;
+    try {
+      return await transact(actor, async (q) => {
+        const row = one(await q(
+          `INSERT INTO MAGAZINEZAM
+             (MAGAZINEID, MKONSTR_ID, FINDUSERID, INSERTUSER, PRIM, DATEINSERT, MERA)
+           SELECT M.CUSTOMID, M.ID, CAST(? AS INTEGER), CAST(? AS INTEGER),
+                  CAST(? AS VARCHAR(255) CHARACTER SET UTF8), CURRENT_DATE, CAST(? AS INTEGER)
+             FROM MKONSTR M
+            WHERE M.ID = ? AND M.CUSTOMID = ?
+           RETURNING ID`,
+          [actor.id, actor.id, comment, body.repairable ? 206 : 205, detail, order],
+        ));
+        check(row && Number.isSafeInteger(row.ID) && row.ID > 0, 409, 'detail_changed');
+        committing = true;
+        return { id: row.ID };
+      });
+    } catch (e) {
+      if (e instanceof ApiError || committing) throw e;
+      throw new ApiError(503, 'internal_not_saved');
+    }
+  }
   if (match('GET', /^\/v2\/defects$/))
     return transact(actor, (q) => q(sql['defect-history'], ['Брак стекла']));
   if (
@@ -266,7 +321,7 @@ async function dispatch(actor, method, pathname, query, body, transact) {
       const args = [order, 'Брак стекла'];
       let header = one(
         await q(
-          'SELECT FIRST 1 ID FROM MAGAZINEZAM WHERE MAGAZINEID=? AND PRIM=? AND DATEINSERT=CURRENT_DATE ORDER BY ID',
+          'SELECT FIRST 1 ID FROM MAGAZINEZAM WHERE MAGAZINEID=? AND PRIM=? AND MKONSTR_ID IS NULL AND DATEINSERT=CURRENT_DATE ORDER BY ID',
           args,
         ),
       );
