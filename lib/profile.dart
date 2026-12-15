@@ -223,7 +223,8 @@ class _profileState extends State<profile> {
                         children: [
                           for (final section in appSections)
                             ListTile(
-                              leading: Icon(section.icon, color: Colors.blue),
+                              leading: Icon(section.icon,
+                                  color: Theme.of(context).colorScheme.primary),
                               title: Text(section.label),
                               onTap: () =>
                                   widget.onOpenSection?.call(section.id),

@@ -146,7 +146,8 @@ class _GalleryScreenState extends State<GalleryScreen> {
                 width: 60.0,
                 height: 60.0,
                 child: CircularProgressIndicator(
-                  backgroundColor: Colors.blue,
+                  backgroundColor:
+                      Theme.of(context).colorScheme.primaryContainer,
                   value: event == null
                       ? 0
                       : event.cumulativeBytesLoaded / event.expectedTotalBytes!,

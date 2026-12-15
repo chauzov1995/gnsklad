@@ -511,6 +511,7 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Scaffold(
         appBar: AppBar(
           title: Text(glassDefectsSection.label),
@@ -568,10 +569,10 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
                                         style: ElevatedButton.styleFrom(
                                           padding: EdgeInsets.zero,
                                           backgroundColor: isSelected
-                                              ? Colors.blue
+                                              ? colors.primary
                                               : Colors.grey[300],
                                           foregroundColor: isSelected
-                                              ? Colors.white
+                                              ? colors.onPrimary
                                               : Colors.black,
                                           textStyle:
                                               const TextStyle(fontSize: 12),
@@ -594,7 +595,7 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
                     const SizedBox(height: 5),
                     Row(
                       children: [
-                        ElevatedButton.icon(
+                        FilledButton.icon(
                           onPressed: () async {
                             await Navigator.push(
                                 context,
@@ -608,30 +609,16 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
 
                             selectzakaz();
                           },
-
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.blue, // Цвет кнопки
+                          style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 8, vertical: 5),
                             shape: RoundedRectangleBorder(
-                              borderRadius:
-                                  BorderRadius.circular(10), // Скруглённые углы
+                              borderRadius: BorderRadius.circular(10),
                             ),
-                            //  elevation: 4,
                           ),
-                          icon: const SizedBox(),
-                          // Пусто слева, если не нужна иконка до текста
-                          label: Row(
-                            children: const [
-                              Text(
-                                'Добавить фото',
-                                style: TextStyle(color: Colors.white),
-                              ),
-                              SizedBox(width: 8),
-                              Icon(Icons.photo_camera_rounded,
-                                  color: Colors.white),
-                            ],
-                          ),
+                          iconAlignment: IconAlignment.end,
+                          icon: const Icon(Icons.photo_camera_rounded),
+                          label: const Text('Добавить фото'),
                         )
                       ],
                     ),
