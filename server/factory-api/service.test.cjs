@@ -122,9 +122,9 @@ test('internal defects use exact part or order and never write glass records', a
   }
   await assert.rejects(lookup({ id: '123' }, 'POST'), { status: 404 });
   assert.deepEqual(calls, [
-    ['M.CUSTOMID = ? ORDER BY M.POSITIO_LETTER, M.POSITIO, M.NAME, M.ID', [111111]],
-    ['M.ID = ?', [124]],
-    ['M.ID = ?', [999999999]],
+    ['M.PDM = 2 AND M.CUSTOMID = ? ORDER BY M.POSITIO_LETTER, M.POSITIO, M.NAME, M.ID', [111111]],
+    ['M.PDM = 2 AND M.ID = ?', [124]],
+    ['M.PDM = 2 AND M.ID = ?', [999999999]],
   ]);
 });
 test('internal defects validate the draft and bind only the logged-in employee', async () => {
@@ -134,7 +134,7 @@ test('internal defects validate the draft and bind only the logged-in employee',
     async (actor, work) => work(async (sql, params) => {
       assert.equal(actor.id, 42);
       assert.match(sql, /^INSERT INTO MAGAZINEZAM\s+\(MAGAZINEID, MKONSTR_ID, FINDUSERID, INSERTUSER, PRIM, DATEINSERT, MERA\)/);
-      assert.match(sql, /WHERE M.ID = \? AND M.CUSTOMID = \?/);
+      assert.match(sql, /WHERE M.ID = \? AND M.CUSTOMID = \? AND M.PDM = 2\s+RETURNING ID/);
       assert.doesNotMatch(sql, /Скол/);
       calls.push(params);
       return { ID: calls.length };

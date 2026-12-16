@@ -272,14 +272,18 @@ test(
     const route = '/v2/internal-defects';
     const parts = await api('GET', route + '/details?order=111111');
     assert.deepEqual(parts, await api('GET', route + '/details?id=123'));
-    assert.equal(parts[0].ID, 123);
+    assert.deepEqual(parts.map(part => part.ID), [123]);
     const draft = {
       requestId: randomBytes(16).toString('hex'), order: 111111,
       detailId: 123, comment: "  Скол 'слева'\nна кромке  ", repairable: true,
     };
     const create = (b, who) => api('POST', route, b, who);
     await assert.rejects(create({ ...draft, order: 111112 }), { status: 409 });
-    await assert.rejects(create({ ...draft, detailId: 124 }), { status: 409 });
+    // Same order, but PDM is 1, NULL or the detail is missing.
+    for (const detailId of [124, 125, 126]) {
+      assert.deepEqual(await api('GET', route + '/details?id=' + detailId), []);
+      await assert.rejects(create({ ...draft, detailId }), { status: 409 });
+    }
     await assert.rejects(create({ ...draft, userId: 7 }), { status: 400 });
     const saved = await create(draft);
     assert.ok(saved.id > 0);

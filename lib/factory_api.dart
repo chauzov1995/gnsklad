@@ -135,11 +135,21 @@ class FactoryApi {
     unawaited(flushRevocation());
   }
 
-  static Future<void> signIn(String login) {
-    if (_profile != null) {
+  static Future<void> signIn(String login, {bool replaceInactive = false}) {
+    if (_profile == null) return _scheduleLogin(login, null);
+    if (!replaceInactive ||
+        access.value == FactoryAccess.ready ||
+        (_profile!['NIK'] as String).trim().toLowerCase() ==
+            login.trim().toLowerCase()) {
       throw const FactoryException('На устройстве уже выбран сотрудник.');
     }
-    return _scheduleLogin(login, null);
+    // Keep the previous profile if the new login fails. Prevent its background
+    // renewal from racing this explicit switch on a shared terminal.
+    final generation = ++_generation;
+    _resuming = Future.value(false);
+    return _scheduleLogin(login, null).whenComplete(() {
+      if (generation == _generation) _resuming = null;
+    });
   }
 
   static Future<void> _scheduleLogin(

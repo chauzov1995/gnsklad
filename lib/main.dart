@@ -1,5 +1,5 @@
-import 'factory_api.dart';
 import 'dart:async';
+import 'dart:io';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +12,9 @@ import 'package:gnsklad/tehhclass.dart';
 import 'package:gnsklad/update_service.dart';
 
 import 'brak.dart';
+import 'employee_session.dart';
+import 'factory_api.dart';
+import 'login_page.dart';
 import 'internal_defects.dart';
 import 'device_journal.dart';
 import 'defect_photos.dart';
@@ -32,42 +35,26 @@ void main() async {
   await WarehouseQueue.start();
   await DefectPhotos.start();
   await SupplierQueue.start();
-  runApp(MyApp());
+  runApp(const MyApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({Key? key}) : super(key: key);
+class MyApp extends StatefulWidget {
+  const MyApp({super.key});
 
   static const _brandColor = Color(0xFFFF283D);
+  static final theme = ThemeData(
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: _brandColor,
+      primary: _brandColor,
+      onPrimary: Colors.black,
+    ),
+  );
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'SKLAD',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: _brandColor,
-          primary: _brandColor,
-          onPrimary: Colors.black,
-        ),
-      ),
-      home: MyHomePage(title: 'Склад: Поставщики'),
-    );
-  }
+  State<MyApp> createState() => _MyAppState();
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({Key? key, required this.title}) : super(key: key);
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
-  final UpdateService updateService = UpdateService();
+class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   Timer? _journalRetry;
 
   void _syncJournal() {
@@ -81,10 +68,96 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     }
   }
 
+  bool _signingIn = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _journalRetry =
+        Timer.periodic(const Duration(minutes: 1), (_) => _syncJournal());
+    FactoryApi.access.addListener(_accessChanged);
+    unawaited(FactoryApi.resumeSavedProfile());
+    if (Platform.isAndroid) unawaited(_startScanner());
+  }
+
+  Future<void> _startScanner() async {
+    await tehhclass.dw.initialize();
+    if (mounted) await tehhclass.receiver.start();
+  }
+
+  Future<void> _signIn(String login) async {
+    // FactoryApi signals ready before the local profile transaction finishes.
+    if (_signingIn) return;
+    _signingIn = true;
+    try {
+      await EmployeeSession.signIn(login);
+    } finally {
+      _signingIn = false;
+      if (mounted) _accessChanged();
+    }
+  }
+
+  void _accessChanged() {
+    if (_signingIn) return;
+    setState(() {});
+    if (FactoryApi.access.value == FactoryAccess.ready) {
+      WarehouseQueue.instance.kick();
+      DefectPhotos.queue.kick();
+      SupplierQueue.instance.kick();
+      unawaited(DeviceJournal.current?.flush());
+    }
+  }
+
+  @override
+  void dispose() {
+    FactoryApi.access.removeListener(_accessChanged);
+    _journalRetry?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isAndroid) tehhclass.receiver.stop();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _syncJournal();
+      WarehouseQueue.instance.kick();
+      DefectPhotos.queue.kick();
+      SupplierQueue.instance.kick();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final signedIn = !_signingIn &&
+        FactoryApi.access.value == FactoryAccess.ready &&
+        FactoryApi.actor == tehhclass.user_id &&
+        tehhclass.user_nik.isNotEmpty;
+    return MaterialApp(
+      // Replace the entire navigator, including open detail pages and dialogs.
+      key: ValueKey<int?>(signedIn ? tehhclass.user_id : null),
+      debugShowCheckedModeBanner: false,
+      title: 'SKLAD',
+      theme: MyApp.theme,
+      home: signedIn ? const MyHomePage() : LoginPage(onContinue: _signIn),
+    );
+  }
+}
+
+class MyHomePage extends StatefulWidget {
+  const MyHomePage({super.key});
+
+  @override
+  State<MyHomePage> createState() => _MyHomePageState();
+}
+
+class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
+  final UpdateService updateService = UpdateService();
   List<int> _sections = List.of(NavigationPreferences.defaults);
   int _preferencesRequest = 0;
 
-  Future<void> _loadNavigation({bool initial = false}) async {
+  Future<void> _loadNavigation() async {
     final request = ++_preferencesRequest;
     final userId = tehhclass.user_id;
     try {
@@ -92,9 +165,8 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       if (!mounted || request != _preferencesRequest) return;
       setState(() {
         _sections = sections;
-        if (initial) {
-          final first = sections.first;
-          tehhclass.selectedIndex = tehhclass.user_nik.isEmpty ? 4 : first;
+        if (tehhclass.selectedIndex != 4) {
+          tehhclass.selectedIndex = sections.first;
         }
       });
     } catch (_) {
@@ -103,18 +175,6 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Не удалось загрузить настройки вкладок')),
       );
-    }
-  }
-
-  void _onUserChanged() {
-    _syncJournal();
-    setState(() {
-      tehhclass.selectedIndex = 4;
-      _sections = List.of(NavigationPreferences.defaults);
-    });
-    _loadNavigation();
-    if (tehhclass.user_nik.isNotEmpty) {
-      updateService.checkForUpdate(context, force: true);
     }
   }
 
@@ -137,71 +197,27 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _journalRetry =
-        Timer.periodic(const Duration(minutes: 1), (_) => _syncJournal());
-    FactoryApi.access.addListener(_accessChanged);
-    unawaited(FactoryApi.resumeSavedProfile());
-    firstinit();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) updateService.checkForUpdate(context);
     });
-    _loadNavigation(initial: true);
-
-//com.android.scanner.broadcast
-
-    // tehhclass.receiver.isListening
-  }
-
-  void _accessChanged() {
-    if (FactoryApi.access.value == FactoryAccess.ready) {
-      WarehouseQueue.instance.kick();
-      DefectPhotos.queue.kick();
-      SupplierQueue.instance.kick();
-      unawaited(DeviceJournal.current?.flush());
-    }
-  }
-
-  Future<void> firstinit() async {
-    await tehhclass.dw.initialize();
-    //  await tehhclass.dw.createDefaultProfile(profileName: "gnprof");
-
-    // print('asdasdasdsaasdasdassda');
-    //print(  (await tehhclass.dw.requestActiveProfile()).flatMap(transform));
-
-    await tehhclass.receiver.start();
-
-    // await  tehhclass.receiver.stop();
-    //await tehhclass.initbd();
+    _loadNavigation();
   }
 
   @override
   void dispose() {
-    FactoryApi.access.removeListener(_accessChanged);
-    _journalRetry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    tehhclass.receiver.stop();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
-      _syncJournal();
-      WarehouseQueue.instance.kick();
-      DefectPhotos.queue.kick();
-      SupplierQueue.instance.kick();
       updateService.checkForUpdate(context);
     }
   }
 
   void _onItemTapped(int index) {
-    if (tehhclass.user_nik.isEmpty) {
-      index = 4;
-    }
-
-    setState(() {
-      tehhclass.selectedIndex = index;
-    });
+    setState(() => tehhclass.selectedIndex = index);
   }
 
   @override
@@ -212,77 +228,27 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
         ? (tabWidth / 6).clamp(10.0, 14.0)
         : 14.0;
     return Scaffold(
-      body: Column(children: [
-        ValueListenableBuilder<FactoryAccess>(
-            valueListenable: FactoryApi.access,
-            builder: (context, state, _) {
-              if (state == FactoryAccess.ready ||
-                  state == FactoryAccess.signedOut)
-                return const SizedBox.shrink();
-              final text = switch (state) {
-                FactoryAccess.confirmation =>
-                  'Профиль сохранён. Подтвердите доступ в сети фабрики.',
-                FactoryAccess.identityMismatch =>
-                  'Сервер не подтвердил прежнего сотрудника. Профиль сохранён.',
-                _ =>
-                  'Профиль сохранён. Для подключения к серверу нужен Wi-Fi фабрики.',
-              };
-              return Material(
-                  color: Theme.of(context).colorScheme.secondaryContainer,
-                  child: SafeArea(
-                      bottom: false,
-                      child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Row(children: [
-                            Expanded(child: Text(text)),
-                            TextButton(
-                                onPressed: () => FactoryApi.resumeSavedProfile(
-                                    confirm: true),
-                                child: Text(state == FactoryAccess.confirmation
-                                    ? 'Подтвердить'
-                                    : 'Повторить'))
-                          ]))));
-            }),
-        Expanded(
-            child: IndexedStack(
-                key: ValueKey(tehhclass.user_id),
-                children: <Widget>[
-                  tehhclass.user_nik.isEmpty
-                      ? const SizedBox.shrink()
-                      : postavshikir(_cameras),
-                  tehhclass.user_nik.isEmpty
-                      ? const SizedBox.shrink()
-                      : WarehousePhotosPage(_cameras),
-                  tehhclass.user_nik.isEmpty
-                      ? const SizedBox.shrink()
-                      : tars(
-                          active: tehhclass.selectedIndex == 2,
-                          userId: tehhclass.user_id),
-                  tehhclass.user_nik.isEmpty
-                      ? const SizedBox.shrink()
-                      : brak(_cameras),
-                  profile(
-                      onOpenSection: _onItemTapped,
-                      onUserChanged: _onUserChanged,
-                      onConfigureNavigation: _configureNavigation),
-                  if (tehhclass.selectedIndex == 5 &&
-                      tehhclass.user_nik.isNotEmpty)
-                    KeyedSubtree(
-                        key: ValueKey(tehhclass.user_id),
-                        child: OrderOperationPage())
-                  else
-                    const SizedBox.shrink(),
-                  if (tehhclass.user_nik.isNotEmpty)
-                    InternalDefectsPage(
-                      active: tehhclass.selectedIndex == 6,
-                      cameras: _cameras,
-                    )
-                  else
-                    const SizedBox.shrink(),
-                ],
-                index:
-                    tehhclass.user_nik.isEmpty ? 4 : tehhclass.selectedIndex)),
-      ]),
+      body: IndexedStack(
+        index: tehhclass.selectedIndex,
+        children: [
+          postavshikir(_cameras),
+          WarehousePhotosPage(_cameras),
+          tars(active: tehhclass.selectedIndex == 2, userId: tehhclass.user_id),
+          brak(_cameras),
+          ProfilePage(
+            onOpenSection: _onItemTapped,
+            onConfigureNavigation: _configureNavigation,
+          ),
+          if (tehhclass.selectedIndex == 5)
+            OrderOperationPage()
+          else
+            const SizedBox.shrink(),
+          InternalDefectsPage(
+            active: tehhclass.selectedIndex == 6,
+            cameras: _cameras,
+          ),
+        ],
+      ),
       bottomNavigationBar: BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
         selectedFontSize: labelSize,

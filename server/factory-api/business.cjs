@@ -199,7 +199,7 @@ async function dispatch(actor, method, pathname, query, body, transact) {
     fields(query, ['id', 'order']);
     check(Object.keys(query).length === 1);
     const select =
-      'SELECT M.ID, M.CUSTOMID, M.NAME, M.PRIM, M.POSITIO_LETTER, M.POSITIO FROM MKONSTR M WHERE ';
+      'SELECT M.ID, M.CUSTOMID, M.NAME, M.PRIM, M.POSITIO_LETTER, M.POSITIO FROM MKONSTR M WHERE M.PDM = 2 AND ';
     if (query.id !== undefined) {
       check(/^[1-9]\d{0,8}$/.test(query.id));
       return transact(actor, (q) => q(select + 'M.ID = ?', [Number(query.id)]));
@@ -221,8 +221,7 @@ async function dispatch(actor, method, pathname, query, body, transact) {
     const comment = body.comment.trim();
     check(comment.length > 0 && comment.length <= 255);
     check([...comment].every((c) => primAlphabet.has(c)), 400, 'unsupported_comment');
-    // Keep the five downstream processing fields unset. The detail and its
-    // order must still match at the instant of the INSERT.
+    // Recheck the order and PDM at insert time in case the detail changed after lookup.
     let committing = false;
     try {
       return await transact(actor, async (q) => {
@@ -232,7 +231,7 @@ async function dispatch(actor, method, pathname, query, body, transact) {
            SELECT M.CUSTOMID, M.ID, CAST(? AS INTEGER), CAST(? AS INTEGER),
                   CAST(? AS VARCHAR(255) CHARACTER SET UTF8), CURRENT_DATE, CAST(? AS INTEGER)
              FROM MKONSTR M
-            WHERE M.ID = ? AND M.CUSTOMID = ?
+            WHERE M.ID = ? AND M.CUSTOMID = ? AND M.PDM = 2
            RETURNING ID`,
           [actor.id, actor.id, comment, body.repairable ? 206 : 205, detail, order],
         ));

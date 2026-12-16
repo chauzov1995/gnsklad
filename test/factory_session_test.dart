@@ -61,7 +61,24 @@ void main() {
           reply = {'service': 'gn-factory-api'};
         } else if (path == '/v2/session' && req.method == 'POST') {
           if (!internal) publicLogins++;
-          expect(jsonDecode(body)['login'], 'fixture');
+          final login = jsonDecode(body)['login'];
+          if (login == 'other' || login == 'wrong') {
+            expect(internal, isTrue);
+            expect(jsonDecode(body).containsKey('expectedUserId'), isFalse);
+            req.response.statusCode = login == 'other' ? 201 : 403;
+            req.response.write(jsonEncode(login == 'other'
+                ? {
+                    'token': 'u' * 43,
+                    'expires': DateTime.now()
+                        .add(const Duration(days: 1))
+                        .millisecondsSinceEpoch,
+                    'user': {'ID': 44, 'NIK': 'other'}
+                  }
+                : {'error': 'employee_unavailable'}));
+            await req.response.close();
+            return;
+          }
+          expect(login, 'fixture');
           if (internal) {
             localLogins++;
             expect(jsonDecode(body)['expectedUserId'], saved['ID']);
@@ -108,6 +125,12 @@ void main() {
 
     FactoryApi.useLoopback(lan, wan, trust);
     await FactoryApi.restore(saved);
+    await FactoryApi.signIn('other', replaceInactive: true);
+    expect(FactoryApi.actor, 44);
+    expect(FactoryApi.access.value, FactoryAccess.ready);
+    // Simulate reopening the original installation without a stored session.
+    store.clear();
+    await FactoryApi.restore(saved);
     servingId = 34;
     expect(await FactoryApi.resumeSavedProfile(), isFalse);
     expect(FactoryApi.access.value, FactoryAccess.identityMismatch);
@@ -126,6 +149,8 @@ void main() {
     expect(FactoryApi.sessionToken, token);
     expect(store['active'], persisted);
     expect(localLogins, 2);
+    expect(() => FactoryApi.signIn('other', replaceInactive: true),
+        throwsA(isA<FactoryException>()));
     refused = true;
     await expectLater(
         FactoryApi.data('/v2/operations'), throwsA(isA<FactoryException>()));
@@ -134,6 +159,11 @@ void main() {
     expect(await FactoryApi.resumeSavedProfile(), isFalse);
     expect(FactoryApi.actor, 33);
     expect(localLogins, 2);
+    await expectLater(FactoryApi.signIn('wrong', replaceInactive: true),
+        throwsA(isA<FactoryException>()));
+    expect(FactoryApi.access.value, FactoryAccess.confirmation);
+    expect(FactoryApi.actor, 33);
+    expect(FactoryApi.sessionToken, isNull);
     refused = false;
     expect(await FactoryApi.resumeSavedProfile(confirm: true), isTrue);
     expect(localLogins, 3);
