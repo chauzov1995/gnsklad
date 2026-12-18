@@ -1,27 +1,45 @@
-import 'defect_photos.dart';
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:camera/camera.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_broadcasts/flutter_broadcasts.dart';
-
-import 'package:flutter_datawedge/flutter_datawedge.dart';
-
 import 'package:gnsklad/camera_screen_sklad.dart';
-
 import 'package:gnsklad/main.dart';
 import 'package:gnsklad/photoobzor.dart';
 import 'package:gnsklad/tehhclass.dart';
 import 'package:intl/intl.dart';
-import 'dart:convert';
 
-import 'package:camera/camera.dart';
-import 'factory_api.dart';
-
-import 'QRScanPage.dart';
 import 'brak_delete.dart';
+import 'code_scanner.dart';
+import 'defect_photos.dart';
+import 'factory_api.dart';
 import 'navigation_settings.dart' show glassDefectsSection;
+
+// Existing glass labels carry both the salon/order number and the article.
+// A numeric part ID alone cannot identify the glass in this workflow.
+({String order, String article})? parseGlassCode(String text) {
+  try {
+    final data = jsonDecode(text);
+    if (data is! Map) return null;
+    final number = data['number'];
+    final article = data['article'];
+    if (number is! String ||
+        article is! String ||
+        article.trim().isEmpty ||
+        article.length > 128 ||
+        RegExp(r'[\x00-\x1f]').hasMatch(article)) {
+      return null;
+    }
+    final order = RegExp(r'^[^_]+_([0-9]{5,6})(?![0-9])')
+        .firstMatch(number.trim())
+        ?.group(1);
+    if (order == null || validateOrderCode(order) != null) return null;
+    return (order: order, article: article.trim());
+  } on FormatException {
+    return null;
+  }
+}
 
 // Define a custom Form widget.
 class brak extends StatefulWidget {
@@ -36,16 +54,14 @@ class brak extends StatefulWidget {
 class _brakState extends State<brak> with WidgetsBindingObserver {
   _brakState();
 
-  late final StreamSubscription _broadcast, _zebra;
-  String _lastCode = '';
+  late final StreamSubscription<String> _scans;
+  bool _lookingUp = false;
   final TextEditingController _commentController = TextEditingController();
   String articul = "";
   String orderId = "";
   String name = "";
-  String salon_zak = "";
   int kolvo = 0;
 
-  String? selectedzakaz;
   double _keyboardHeight = 0;
 
   @override
@@ -53,7 +69,7 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
 
-    initScanner4();
+    _scans = hardwareScans.listen(_onScan);
     DefectPhotos.queue.addListener(_refreshPhotos);
 
     firstload();
@@ -190,9 +206,15 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.only(top: 24, bottom: 24),
         children: [
-          const Icon(Icons.qr_code_scanner, size: 40),
+          Center(
+              child: IconButton(
+            icon: const Icon(Icons.qr_code_scanner),
+            iconSize: 40,
+            tooltip: 'Открыть камеру',
+            onPressed: _scanBusy ? null : _scanCamera,
+          )),
           const SizedBox(height: 12),
-          const Text('Отсканируй QR-код', textAlign: TextAlign.center),
+          const Text('Отсканируйте код стекла', textAlign: TextAlign.center),
           const SizedBox(height: 24),
           const Text('Последние 10 записей',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
@@ -211,7 +233,7 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
                   : IconButton(
                       tooltip: 'Удалить запись брака',
                       icon: const Icon(Icons.delete_outline),
-                      onPressed: _deletingBrak || _historyLoading
+                      onPressed: _scanBusy || _historyLoading
                           ? null
                           : () => _deleteBrak(row),
                     ),
@@ -230,113 +252,78 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
     );
   }
 
-  qrscanres() async {
-    if (_savingBrak) return;
-    if (_commentController.text != "") {
-      bool? shouldProceed = await showDialog(
-        context: context,
-        builder: (BuildContext context) {
-          return AlertDialog(
-            title: Text('Внимание'),
-            content: Text('Вы не отправили замечание о браке. Продолжить?'),
-            actions: [
-              TextButton(
-                child: Text('Отмена'),
-                onPressed: () {
-                  Navigator.of(context).pop(false);
-                },
-              ),
-              ElevatedButton(
-                child: Text('Да'),
-                onPressed: () {
-                  Navigator.of(context).pop(true);
-                },
-              ),
-            ],
-          );
-        },
-      );
+  static const _wrongCode = 'Нужен код стекла с номером заказа и артикулом.';
+  bool get _scanBusy => _savingBrak || _lookingUp || _deletingBrak;
+  bool get _glassVisible =>
+      tehhclass.selectedIndex == glassDefectsSection.id &&
+      canReceiveScan(context);
 
-      if (shouldProceed == true) {
-        _commentController.text = "";
-        // выполнить переход или действие
-      } else {
-        return;
-      }
+  Future<void> _scanCamera() async {
+    final code = await scanCode(context,
+        title: 'Код стекла',
+        validate: (text) => parseGlassCode(text) == null ? _wrongCode : null);
+    if (code != null) await _onScan(code);
+  }
+
+  Future<void> _onScan(String code) async {
+    if (!mounted || !_glassVisible || _scanBusy) return;
+    final detail = parseGlassCode(code);
+    if (detail == null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text(_wrongCode)));
+      return;
     }
-
-    kolvosel = 0;
-    salon_zak = "";
-
-    var jsonotv = jsonDecode(_lastCode);
-    articul = jsonotv['article'];
-    salon_zak = jsonotv['number'].toString();
-    orderId = salon_zak.split('_')[1].substring(0, 6);
-    selectedzakaz = orderId;
-
-    final scannedOrder = orderId, scannedArticle = articul;
+    if (detail.order == orderId && detail.article == articul) return;
+    setState(() => _lookingUp = true);
     try {
       final uri = Uri(
           path: '/v2/glass-detail',
-          queryParameters: {'order': orderId, 'article': articul});
+          queryParameters: {'order': detail.order, 'article': detail.article});
       final rows = await FactoryApi.data(uri.toString()) as List;
-      if (!mounted || orderId != scannedOrder || articul != scannedArticle)
-        return;
+      if (!mounted || !_glassVisible) return;
       if (rows.isEmpty) throw const FormatException();
-      name = rows.first['NAMEF'] ?? '';
-      kolvo = rows.first['KOLVO_S'];
-      await selectzakaz();
-      if (mounted) setState(() {});
-    } catch (_) {
-      if (!mounted || orderId != scannedOrder || articul != scannedArticle)
-        return;
+      final nextName = (rows.first['NAMEF'] ?? '') as String;
+      final nextQuantity = rows.first['KOLVO_S'] as int;
+      if (_commentController.text.isNotEmpty) {
+        final shouldProceed = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext context) {
+            return AlertDialog(
+              title: const Text('Сменить деталь?'),
+              content: const Text('Введённое замечание о браке будет потеряно.'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Отмена'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Сменить'),
+                ),
+              ],
+            );
+          },
+        );
+
+        if (shouldProceed != true || !mounted || !_glassVisible) return;
+      }
       setState(() {
-        name = '';
-        kolvo = 0;
-        articul = '';
+        _commentController.clear();
+        kolvosel = 0;
+        orderId = detail.order;
+        articul = detail.article;
+        name = nextName;
+        kolvo = nextQuantity;
       });
+      unawaited(selectzakaz());
+    } catch (_) {
+      if (!mounted || !_glassVisible) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text(
               'Не удалось найти деталь. Проверьте связь и отсканируйте её ещё раз.')));
+    } finally {
+      if (mounted) setState(() => _lookingUp = false);
     }
-  }
-
-  void initScanner4() {
-    //для новых сканеров
-    _broadcast =
-        tehhclass.receiver.messages.listen((BroadcastMessage? object) async {
-      if (tehhclass.selectedIndex == 3) {
-        if (object != null) {
-          if (object.data!.containsKey('value')) {
-            _lastCode = object.data!['value'];
-          }
-          if (object.data!.containsKey('scandata')) {
-            _lastCode = object.data!['scandata'];
-          }
-          if (object.data!.containsKey('SCAN_BARCODE1')) {
-            _lastCode = object.data!['SCAN_BARCODE1'];
-          }
-          qrscanres();
-        }
-      }
-    });
-
-    //для зебры
-    _zebra = tehhclass.dw.onScanResult.listen((ScanResult result) {
-      if (tehhclass.selectedIndex == 3) {
-        _lastCode = result.data;
-        setState(() {});
-        qrscanres();
-
-        /*
-          print("initScanner2");
-          print(_lastCode);
-          editingController.text = tehhclass.myFocusNode2.hasFocus?"":_lastCode;
-          selectedzakaz = _lastCode;
-          await selectzakaz();*/
-        //filterSearchResults(_lastCode);
-      }
-    });
   }
 
   @override
@@ -387,8 +374,8 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    _broadcast.cancel();
-    _zebra.cancel();
+    _scans.cancel();
+    _commentController.dispose();
     DefectPhotos.queue.removeListener(_refreshPhotos);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -516,28 +503,14 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
         appBar: AppBar(
           title: Text(glassDefectsSection.label),
           actions: [
-            IconButton(
-              icon: Icon(Icons.qr_code),
-              tooltip: 'Сканировать QR-код',
-              onPressed: () async {
-                // Обработчик нажатия
-                print('QR иконка нажата');
-
-                final result = await Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => QRScanPage()),
-                );
-                if (result != null) {
-                  print(result);
-                  _lastCode = result;
-                  qrscanres();
-                  /*  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('QR-код: $result')),
-                  );*/
-                }
-              },
-            ),
+            ScanButton(onPressed: _scanBusy ? null : _scanCamera),
           ],
+          bottom: _lookingUp
+              ? const PreferredSize(
+                  preferredSize: Size.fromHeight(4),
+                  child: LinearProgressIndicator(),
+                )
+              : null,
         ),
         body: Container(
           padding: EdgeInsets.symmetric(vertical: 0, horizontal: 10),
@@ -711,7 +684,7 @@ class _brakState extends State<brak> with WidgetsBindingObserver {
                 FloatingActionButton(
                   heroTag: "btn2",
                   child: Icon(Icons.send),
-                  onPressed: _savingBrak ? null : sendbrak,
+                  onPressed: _scanBusy ? null : sendbrak,
                 )
               ]));
   }

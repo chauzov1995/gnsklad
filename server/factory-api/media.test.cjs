@@ -44,7 +44,8 @@ test(
         if (req.method === 'PUT') {
           const chunks = [];
           for await (const chunk of req) chunks.push(chunk);
-          assert.equal(req.headers['content-type'], 'application/pdf');
+          assert.equal(req.headers['content-type'], req.url.includes('/cutting-photos/')
+            ? 'application/octet-stream' : 'application/pdf');
           res.writeHead(201, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ sha256: digest(Buffer.concat(chunks)) }));
         } else {
@@ -94,5 +95,15 @@ test(
     });
     assert.equal(wrong.status, 404);
     assert.equal(calls.length, 2);
+    const cutting = '/v1/warehouse/123456/cutting-photos/' + 'a'.repeat(32) + '?capturedAt=1700000000000';
+    const image = Buffer.from([255, 216, 255, 217]);
+    const upload = await fetch(gateway + cutting, {
+      method: 'PUT',
+      headers: { ...headers, 'content-type': 'application/octet-stream' },
+      body: image,
+    });
+    assert.equal(upload.status, 201);
+    assert.equal((await upload.json()).sha256, digest(image));
+    assert.equal(calls[2], cutting);
   },
 );

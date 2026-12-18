@@ -97,7 +97,8 @@ class PhotoApi {
     return bytes;
   }
 
-  static String listPath(String order) => '/v1/warehouse/$order/photos';
+  static String listPath(String order, {bool cutting = false}) =>
+      '/v1/warehouse/$order/${cutting ? 'cutting-photos' : 'photos'}';
   static Future<void> delete(String order, String name) async {
     final r = jsonDecode(utf8.decode(await request(
         '${listPath(order)}/${Uri.encodeComponent(name)}',
@@ -110,10 +111,15 @@ class PhotoApi {
     }
   }
 
-  static Future<List<String>> list(String order) async =>
-      (jsonDecode(utf8.decode(await request(listPath(order)))) as List)
+  static Future<List<String>> list(String order,
+          {bool cutting = false}) async =>
+      (jsonDecode(utf8.decode(await request(listPath(order, cutting: cutting))))
+              as List)
           .cast<String>();
-  static Future<void> upload(PhotoJob j) async {
+  static Future<void> upload(PhotoJob j, {bool cutting = false}) async {
+    if (cutting && j.politon != 0) {
+      throw const PhotoProblem('Неверная папка для фото раскроя');
+    }
     int? capturedAt, owner;
     try {
       final metadata = jsonDecode(await j.source.readAsString());
@@ -121,14 +127,20 @@ class PhotoApi {
       if (metadata['capturedAt'] is int) capturedAt = metadata['capturedAt'];
     } catch (_) {/* Older queue entries have no verified capture timestamp. */}
     final expected = (await sha256.bind(j.file.openRead()).first).toString();
-    final r = jsonDecode(utf8.decode(await request(
-        '${listPath(j.order)}/${j.id}?politon=${j.politon}${capturedAt == null ? '' : '&capturedAt=$capturedAt'}',
-        file: j.file,
-        owner: owner)));
+    final params = {
+      if (!cutting) 'politon': j.politon.toString(),
+      if (capturedAt != null) 'capturedAt': capturedAt.toString(),
+    };
+    final uri = Uri(
+        path: '${listPath(j.order, cutting: cutting)}/${j.id}',
+        queryParameters: params.isEmpty ? null : params);
+    final r = jsonDecode(
+        utf8.decode(await request(uri.toString(), file: j.file, owner: owner)));
     if (r is! Map ||
         r['saved'] != true ||
         r['id'] != j.id ||
         r['order'] != j.order ||
+        (cutting && r['collection'] != 'cutting-photos') ||
         r['politon'] != j.politon ||
         r['sourceSha256'] != expected ||
         r['name'] != '${j.order}_${j.id}.jpg' ||
@@ -166,11 +178,17 @@ class WarehouseQueue extends ChangeNotifier {
   final Directory root;
   final Future<void> Function(PhotoJob) deliver;
   WarehouseQueue(this.root, {this.deliver = PhotoApi.upload});
+  WarehouseQueue.forCutting(this.root)
+      : deliver = ((job) => PhotoApi.upload(job, cutting: true));
   static late WarehouseQueue instance;
+  static late WarehouseQueue cutting;
   static Future<void> start() async {
-    instance = WarehouseQueue(Directory(
-        '${(await getApplicationSupportDirectory()).path}/warehouse-v1'));
+    final base = (await getApplicationSupportDirectory()).path;
+    instance = WarehouseQueue(Directory('$base/warehouse-v1'));
+    // Keep the destination across restarts, including recovery of drafts.
+    cutting = WarehouseQueue.forCutting(Directory('$base/cutting-v1'));
     await instance.startDelivery();
+    await cutting.startDelivery();
   }
 
   Future<void> startDelivery() async {

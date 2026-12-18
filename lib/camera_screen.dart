@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'main.dart';
+import 'photo_camera_controller.dart';
 import 'tehhclass.dart';
 import 'gallery_screen.dart';
 import 'supplier_documents.dart';
@@ -40,8 +41,7 @@ class _CameraScreenState extends State<CameraScreen> {
     _pages.addAll(await queue.draftPages(supplierId));
     if (!mounted) return;
     if (!widget.useSystemCamera && widget.cameras.isNotEmpty) {
-      _controller = CameraController(widget.cameras.first, ResolutionPreset.max,
-          enableAudio: false);
+      _controller = PhotoCameraController(widget.cameras.first);
       await _controller!.initialize();
     }
     if (mounted) setState(() {});

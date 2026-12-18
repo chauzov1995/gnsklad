@@ -7,11 +7,10 @@ import 'package:flutter/cupertino.dart' show CupertinoIcons;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'QRScanPage.dart';
 import 'camera_screen_sklad.dart';
+import 'code_scanner.dart';
 import 'factory_api.dart';
 import 'internal_defect_submission.dart';
-import 'tehhclass.dart';
 
 int? internalDetailId(String scan) {
   final text = scan.trim();
@@ -64,7 +63,7 @@ class _InternalDefectsPageState extends State<InternalDefectsPage> {
   final _order = TextEditingController();
   final _comment = TextEditingController();
   final _photos = <File>[];
-  final _subscriptions = <StreamSubscription<dynamic>>[];
+  late final StreamSubscription<String> _scans;
   _Detail? _detail;
   bool _repairable = false;
   bool _loading = false;
@@ -92,18 +91,7 @@ class _InternalDefectsPageState extends State<InternalDefectsPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.scans != null) {
-      _subscriptions.add(widget.scans!.listen(_onScan));
-    } else {
-      _subscriptions.add(tehhclass.receiver.messages.listen((event) {
-        final data = event.data;
-        final code =
-            data?['SCAN_BARCODE1'] ?? data?['scandata'] ?? data?['value'];
-        if (code is String || code is int) _onScan(code.toString());
-      }));
-      _subscriptions
-          .add(tehhclass.dw.onScanResult.listen((e) => _onScan(e.data)));
-    }
+    _scans = (widget.scans ?? hardwareScans).listen(_onScan);
   }
 
   @override
@@ -117,34 +105,30 @@ class _InternalDefectsPageState extends State<InternalDefectsPage> {
 
   @override
   void dispose() {
-    for (final sub in _subscriptions) {
-      sub.cancel();
-    }
+    _scans.cancel();
     _order.dispose();
     _comment.dispose();
     super.dispose();
   }
 
+  static const _wrongCode = 'Это не код детали. Проверьте этикетку.';
+
   void _onScan(String value) {
-    if (!_visible ||
-        _busy ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      return;
-    }
+    if (!mounted || !widget.active || _busy || !canReceiveScan(context)) return;
     final id = internalDetailId(value);
     if (id == null) {
-      setState(() => _error = 'Это не штрихкод детали. Проверьте этикетку.');
+      setState(() => _error = _wrongCode);
       return;
     }
     _lookup(id: id);
   }
 
   Future<void> _scanCamera() async {
-    FocusScope.of(context).unfocus();
-    final value = await Navigator.push<String>(
-        context,
-        MaterialPageRoute(
-            builder: (_) => const QRScanPage(title: 'Штрихкод детали')));
+    final value = await scanCode(
+      context,
+      title: 'Код детали',
+      validate: (code) => internalDetailId(code) == null ? _wrongCode : null,
+    );
     if (value != null) _onScan(value);
   }
 
@@ -348,11 +332,7 @@ class _InternalDefectsPageState extends State<InternalDefectsPage> {
       appBar: AppBar(
         title: const Text('Внутренние браки', style: TextStyle(fontSize: 20)),
         actions: [
-          IconButton(
-            tooltip: 'Сканировать штрихкод',
-            icon: const Icon(CupertinoIcons.barcode_viewfinder, size: 28),
-            onPressed: _busy ? null : _scanCamera,
-          ),
+          ScanButton(onPressed: _busy ? null : _scanCamera),
         ],
       ),
       body: ListView(
@@ -397,7 +377,7 @@ class _InternalDefectsPageState extends State<InternalDefectsPage> {
             ),
             const SizedBox(height: 12),
             const Text(
-                'Отсканируйте штрихкод детали или найдите её по номеру заказа.',
+                'Отсканируйте код детали или найдите её по номеру заказа.',
                 textAlign: TextAlign.center),
           ],
           if (detail != null) ...[

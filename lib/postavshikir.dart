@@ -3,6 +3,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'camera_screen.dart';
 import 'camera_screen19.dart';
+import 'code_scanner.dart';
 import 'gallery_screen_s.dart';
 import 'main.dart';
 import 'supplier_documents.dart';
@@ -21,28 +22,42 @@ class postavshikir extends StatefulWidget {
 class _SuppliersState extends State<postavshikir> {
   final _search = TextEditingController();
   List<postav> _suppliers = [];
-  StreamSubscription<dynamic>? _broadcast, _scan;
+  late final StreamSubscription<String> _scans;
   String? _notice;
   bool _loading = true;
   SupplierQueue get queue => SupplierQueue.instance;
   @override
   void initState() {
     super.initState();
-    _broadcast = tehhclass.receiver.messages.listen((message) {
-      final data = message.data;
-      if (data == null) return;
-      final value = data['value'] ?? data['scandata'] ?? data['SCAN_BARCODE1'];
-      if (value != null) _searchCode(value.toString());
-    });
-    _scan =
-        tehhclass.dw.onScanResult.listen((result) => _searchCode(result.data));
+    _scans = hardwareScans.listen(_searchCode);
     _load();
   }
 
+  bool _matches(postav supplier, String query) =>
+      supplier.name!.toUpperCase().contains(query) ||
+      supplier.inn!.toUpperCase().contains(query);
+
+  String? _validateSupplier(String text) {
+    final query = text.toUpperCase();
+    return _suppliers.any((s) => _matches(s, query))
+        ? null
+        : 'Поставщик не найден. Нужен ИНН или название.';
+  }
+
+  Future<void> _scanCamera() async {
+    final code = await scanCode(context,
+        title: 'Поставщик', validate: _validateSupplier);
+    if (code != null) _searchCode(code);
+  }
+
   void _searchCode(String text) {
-    if (!mounted ||
-        tehhclass.selectedIndex != 0 ||
-        ModalRoute.of(context)?.isCurrent != true) {
+    if (!mounted || tehhclass.selectedIndex != 0 || !canReceiveScan(context)) {
+      return;
+    }
+    final error = _validateSupplier(text);
+    if (error != null && !_loading) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error)));
       return;
     }
     setState(() => _search.text = text);
@@ -50,8 +65,7 @@ class _SuppliersState extends State<postavshikir> {
 
   @override
   void dispose() {
-    _broadcast?.cancel();
-    _scan?.cancel();
+    _scans.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -93,11 +107,7 @@ class _SuppliersState extends State<postavshikir> {
   @override
   Widget build(BuildContext context) {
     final query = _search.text.toUpperCase();
-    final visible = _suppliers
-        .where((s) =>
-            s.name!.toUpperCase().contains(query) ||
-            s.inn!.toUpperCase().contains(query))
-        .toList();
+    final visible = _suppliers.where((s) => _matches(s, query)).toList();
     return Scaffold(
       appBar: AppBar(title: const Text('Поставщики'), actions: [
         ListenableBuilder(
@@ -115,6 +125,7 @@ class _SuppliersState extends State<postavshikir> {
                             MaterialPageRoute(
                                 builder: (_) => const SupplierPendingScreen())))
                     : const SizedBox.shrink())),
+        ScanButton(onPressed: _suppliers.isEmpty ? null : _scanCamera),
       ]),
       body: Column(children: [
         if (_loading) const LinearProgressIndicator(),

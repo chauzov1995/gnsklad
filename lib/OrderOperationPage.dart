@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:gnsklad/tehhclass.dart';
+import 'code_scanner.dart';
 import 'factory_api.dart';
 
 class OrderOperationPage extends StatefulWidget {
@@ -22,6 +23,7 @@ class _OrderOperationPageState extends State<OrderOperationPage> {
   late int _selectedProductionWeek;
   bool _allWeeks = false;
   Timer? _orderFilterDebounce;
+  late final StreamSubscription<String> _scans;
   int _batchRequestId = 0;
   bool _operationsReady = false;
   bool _loadingBatches = true;
@@ -142,6 +144,7 @@ class _OrderOperationPageState extends State<OrderOperationPage> {
     // TODO: implement initState
     super.initState();
     _initializeProductionWeeks();
+    _scans = hardwareScans.listen(_onScan);
     firstload();
   }
 
@@ -182,6 +185,7 @@ class _OrderOperationPageState extends State<OrderOperationPage> {
 
   @override
   void dispose() {
+    _scans.cancel();
     _orderFilterDebounce?.cancel();
     _weekScrollController.dispose();
     _orderController.dispose();
@@ -196,6 +200,36 @@ class _OrderOperationPageState extends State<OrderOperationPage> {
   List<dynamic> batches = [];
 
   List<dynamic> operations = [];
+
+  Future<void> _scanCamera() async {
+    final code = await scanCode(context,
+        title: 'Номер заказа', validate: validateOrderCode);
+    if (code != null) _onScan(code);
+  }
+
+  void _onScan(String code) {
+    if (!mounted ||
+        tehhclass.selectedIndex != 5 ||
+        _submitting ||
+        !canReceiveScan(context)) {
+      return;
+    }
+    final error = validateOrderCode(code);
+    if (error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error)));
+      return;
+    }
+    // Scanning only filters the list. Completion still requires confirmation.
+    _orderController.text = code;
+    _orderFilterDebounce?.cancel();
+    if (_operationsReady) {
+      selzakaz();
+    } else {
+      // firstload applies the filter once operations have loaded.
+      setState(() {});
+    }
+  }
 
   void _onOrderFilterChanged(String value) {
     _orderFilterDebounce?.cancel();
@@ -297,6 +331,7 @@ class _OrderOperationPageState extends State<OrderOperationPage> {
       appBar: AppBar(
         title: const Text('Выполнение операции'),
         centerTitle: true,
+        actions: [ScanButton(onPressed: _submitting ? null : _scanCamera)],
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

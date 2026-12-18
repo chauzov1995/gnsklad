@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+
+import 'code_scanner.dart';
 import 'factory_api.dart';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:gnsklad/tehhclass.dart';
 
-// Scanner payloads are never logged. Both native scanner transports share this parser.
+// The camera and both native scanner transports share this parser.
 int? taraBarcode(String value) {
   final text = value.trim();
   if (!RegExp(r'^\d{1,10}$').hasMatch(text)) return null;
@@ -38,6 +41,8 @@ class tars extends StatefulWidget {
   State<tars> createState() => _TarsState();
 }
 
+enum _ReceiptStatus { idle, confirmed, unconfirmed }
+
 class _TarsState extends State<tars>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static const _idleLimit = Duration(seconds: 60);
@@ -47,11 +52,12 @@ class _TarsState extends State<tars>
   int? _lastScan, _taraId, _waitingBarcode;
   int _selection = 0, _session = 0;
   String? _order, _label, _prompt, _assignmentReceipt;
-  bool _scanning = false;
+  bool _scanning = false, _cameraOpen = false;
   Future<void> _writes = Future.value();
   final _pending = <(int, int)>{};
-  final _writeIssues = <String>{};
+  final _writeIssues = <(int, int), ({String title, String detail})>{};
   late final AnimationController _receiptHighlight;
+  _ReceiptStatus _status = _ReceiptStatus.idle;
   Map<int, String> _catalog = {};
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   Timer? _retry;
@@ -72,17 +78,8 @@ class _TarsState extends State<tars>
         vsync: this, duration: const Duration(milliseconds: 1100), value: 1);
     // Subscribe synchronously, before any HTTP request. IndexedStack keeps this
     // state alive while hidden, so navigation/lifecycle must explicitly gate it.
-    if (widget.scans != null) {
-      _subscriptions.add(widget.scans!.listen(_onScan));
-    } else {
-      _subscriptions.add(tehhclass.receiver.messages.listen((event) {
-        final data = event.data;
-        final value =
-            data?['SCAN_BARCODE1'] ?? data?['scandata'] ?? data?['value'];
-        if (value is String || value is int) _onScan(value.toString());
-      }));
-      _subscriptions.add(
-          tehhclass.dw.onScanResult.listen((event) => _onScan(event.data)));
+    _subscriptions.add((widget.scans ?? hardwareScans).listen(_onScan));
+    if (widget.scans == null) {
       _subscriptions.add(tehhclass.dw.onScannerStatus.listen((event) {
         if (!_active || !_ready) return;
         if (event.status.index == 1 || event.status.index == 0) {
@@ -116,7 +113,8 @@ class _TarsState extends State<tars>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (ModalRoute.isCurrentOf(context) == false) _endSession();
+    // Opening our own camera is part of the current pair of scans.
+    if (ModalRoute.isCurrentOf(context) == false && !_cameraOpen) _endSession();
   }
 
   @override
@@ -168,6 +166,7 @@ class _TarsState extends State<tars>
   }
 
   void _clearSelection() {
+    _status = _ReceiptStatus.idle;
     _receiptHighlight.value = 1;
     _idleTimer?.cancel();
     _echoTimer?.cancel();
@@ -182,6 +181,15 @@ class _TarsState extends State<tars>
     _scanning = false;
   }
 
+  void _highlight(_ReceiptStatus status) {
+    _status = status;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _receiptHighlight.value = 1;
+    } else {
+      _receiptHighlight.forward(from: 0);
+    }
+  }
+
   void _restartIdleTimer() {
     _idleTimer?.cancel();
     _idleTimer = Timer(_idleLimit, () {
@@ -193,6 +201,38 @@ class _TarsState extends State<tars>
             : 'Минута без сканов. Упаковка $package не назначена. Отсканируйте её заново.';
       });
     });
+  }
+
+  Future<void> _scanCamera() async {
+    if (!_active || !_ready || _cameraOpen) return;
+    final session = _session;
+    final waiting = _waitingBarcode;
+    final hasSelection = waiting != null || _taraId != null;
+    _cameraOpen = true;
+    try {
+      final value = await scanCode(
+        context,
+        title: waiting == null ? 'Тара или упаковка' : 'Код тары',
+        validate: (text) {
+          final code = taraBarcode(text);
+          if (code == null) return 'Нужен код тары или упаковки.';
+          if (code > 1500000000) {
+            return _catalog.containsKey(code - 1500000000)
+                ? null
+                : 'Тара не найдена. Проверьте этикетку.';
+          }
+          return waiting == null ? null : 'Теперь отсканируйте тару.';
+        },
+      );
+      if (value == null || !_active) return;
+      if (hasSelection && session != _session) {
+        setState(() => _prompt = 'Выбор сброшен. Отсканируйте коды заново.');
+        return;
+      }
+      _onScan(value);
+    } finally {
+      _cameraOpen = false;
+    }
   }
 
   void _onScan(String value) {
@@ -223,7 +263,7 @@ class _TarsState extends State<tars>
           } else {
             _restartIdleTimer();
           }
-          _prompt = 'Тара не найдена. Отсканируйте штрихкод другой тары.';
+          _prompt = 'Тара не найдена. Отсканируйте код другой тары.';
         });
       } else if (waiting != null) {
         _clearSelection();
@@ -263,6 +303,9 @@ class _TarsState extends State<tars>
     final key = (selection, packageId);
     if (!_pending.add(key)) return;
     if (!singlePackage) _restartIdleTimer();
+    // Stop the previous success pulse while waiting for a new receipt.
+    _status = _ReceiptStatus.idle;
+    _receiptHighlight.value = 1;
     setState(() => _scanning = false);
 
     // Capture the destination and login before waiting for earlier writes.
@@ -270,8 +313,9 @@ class _TarsState extends State<tars>
     final employee = FactoryApi.actor;
     final send = widget.sendAssignment ??
         ((int package, int container) async {
-          if (employee == null || FactoryApi.actor != employee)
+          if (employee == null || FactoryApi.actor != employee) {
             throw const FactoryException('Сотрудник сменился.');
+          }
           return FactoryApi.request('/v2/assignments',
               method: 'POST',
               expectedToken: token,
@@ -279,37 +323,51 @@ class _TarsState extends State<tars>
         });
     final catalogRequest = _request;
     final taraName = _catalog[taraId]!;
+    final pair = (barcode, taraId);
+    bool current() =>
+        singlePackage ? session == _session : selection == _selection;
     _writes = _writes.then((_) async {
+      var received = false;
       try {
         final response =
             await send(packageId, taraId).timeout(const Duration(seconds: 15));
+        received = true;
         if (response.statusCode != 200) throw const FormatException();
-        final rows = jsonDecode(response.body);
+        final rows = jsonDecode(utf8.decode(response.bodyBytes));
         if (rows is! List || rows.length != 1) throw const FormatException();
         final row = rows.single;
         if (row is! Map ||
             row['ID'] != packageId ||
-            row['MAGAZINE_ID'] == null ||
-            row['CONCATENATION'] == null) {
+            (int.tryParse('${row['MAGAZINE_ID']}') ?? 0) <= 0 ||
+            row['CONCATENATION'] is! String ||
+            (row['CONCATENATION'] as String).trim().isEmpty) {
           throw const FormatException();
         }
-        if (mounted &&
-            (singlePackage ? session == _session : selection == _selection)) {
+        if (!mounted || catalogRequest != _request) return;
+        _writeIssues.remove(pair);
+        if (current()) {
           _assignmentReceipt = singlePackage
               ? 'Упаковка $barcode → тара «$taraName». Ответ сервера получен.'
               : null;
           _order = row['MAGAZINE_ID'].toString();
           _label = row['CONCATENATION'].toString();
-          if (MediaQuery.disableAnimationsOf(context)) {
-            _receiptHighlight.value = 1;
-          } else {
-            _receiptHighlight.forward(from: 0);
-          }
+          _highlight(_ReceiptStatus.confirmed);
         }
       } catch (_) {
         if (mounted && catalogRequest == _request) {
-          _writeIssues.add('Проверьте упаковку $barcode в таре «$taraName». '
-              'Сервер не подтвердил привязку.');
+          // A timeout cannot tell us whether Firebird committed the write.
+          // Keep the original pair visible without submitting it again.
+          _writeIssues.remove(pair);
+          _writeIssues[pair] = (
+            title: received
+                ? 'Привязка не подтверждена'
+                : 'Ответ сервера не получен',
+            detail: 'Проверьте упаковку $barcode в таре «$taraName».',
+          );
+          if (current()) {
+            _order = _label = _assignmentReceipt = null;
+            _highlight(_ReceiptStatus.unconfirmed);
+          }
         }
       } finally {
         _pending.remove(key);
@@ -361,6 +419,13 @@ class _TarsState extends State<tars>
         if (_scanning || _order == null)
           Text(_scanning ? 'Сканирую…' : 'Сканируйте упаковки'),
       ]);
+    } else if (_status == _ReceiptStatus.unconfirmed &&
+        _writeIssues.isNotEmpty &&
+        _prompt == null &&
+        _pending.isEmpty &&
+        !_scanning) {
+      selection = const Icon(Icons.error_outline_rounded,
+          size: 60, color: Color(0xFF800F1D));
     } else {
       selection = Text(_prompt ??
           (_scanning ? 'Сканирую…' : 'Отсканируйте тару или упаковку'));
@@ -385,6 +450,7 @@ class _TarsState extends State<tars>
     }
     final gap = (size * .035).clamp(4.0, 16.0);
     return Center(
+      heightFactor: 1,
       child: SingleChildScrollView(
         padding: EdgeInsets.symmetric(horizontal: 12, vertical: gap),
         child: ConstrainedBox(
@@ -416,6 +482,7 @@ class _TarsState extends State<tars>
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
+        actions: [ScanButton(onPressed: _ready ? _scanCamera : null)],
         title: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -437,25 +504,44 @@ class _TarsState extends State<tars>
       body: SafeArea(
         top: false,
         child: LayoutBuilder(builder: (context, body) {
-          return Column(children: [
-            Expanded(child: LayoutBuilder(builder: _scanContent)),
+          return Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Flexible(child: LayoutBuilder(builder: _scanContent)),
             if (_writeIssues.isNotEmpty)
               ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: body.maxHeight * .32),
+                constraints: BoxConstraints(maxHeight: body.maxHeight * .45),
                 child: ListView(
                   primary: false,
-                  padding: EdgeInsets.zero,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   shrinkWrap: true,
                   children: [
-                    for (final issue in _writeIssues)
-                      ListTile(
-                          title: Text(issue),
-                          trailing: IconButton(
-                            tooltip: 'Скрыть сообщение',
-                            icon: const Icon(Icons.close),
-                            onPressed: () =>
-                                setState(() => _writeIssues.remove(issue)),
-                          )),
+                    for (final issue in _writeIssues.entries.toList().reversed)
+                      Semantics(
+                        liveRegion: true,
+                        child: Card(
+                          elevation: 0,
+                          color: const Color(0xFFFFE6E7),
+                          shape: RoundedRectangleBorder(
+                            side: const BorderSide(color: Color(0xFFC63840)),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: ListTile(
+                            contentPadding: const EdgeInsets.only(left: 12),
+                            textColor: const Color(0xFF800F1D),
+                            iconColor: const Color(0xFF800F1D),
+                            horizontalTitleGap: 4,
+                            title: Text(issue.value.title,
+                                style: const TextStyle(
+                                    fontSize: 16, fontWeight: FontWeight.w700)),
+                            subtitle: Text(issue.value.detail),
+                            trailing: IconButton(
+                              tooltip: 'Скрыть сообщение',
+                              icon: const Icon(Icons.close),
+                              onPressed: () => setState(
+                                  () => _writeIssues.remove(issue.key)),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -473,15 +559,97 @@ class _TarsState extends State<tars>
         final strength = t < 0.15
             ? Curves.easeOut.transform(t / 0.15)
             : 1 - Curves.easeInOut.transform((t - 0.15) / 0.85);
+        final confirmed = _status == _ReceiptStatus.confirmed;
+        final flash =
+            confirmed ? const Color(0xFF9EE2B5) : const Color(0xFFFF747C);
         return ColoredBox(
           color: reduceMotion
               ? background
-              : Color.lerp(background, const Color(0xFF9EE2B5), strength)!,
-          child: child,
+              : Color.lerp(background, flash, strength)!,
+          child: Stack(fit: StackFit.expand, children: [
+            if (confirmed && !reduceMotion && t < 1)
+              IgnorePointer(
+                child: ExcludeSemantics(
+                  child: Flow(
+                    delegate: _WinterBurst(t),
+                    children: _WinterBurst.flakes,
+                  ),
+                ),
+              ),
+            child!,
+          ]),
         );
       },
     );
   }
+}
+
+// Paint behind the transparent page, leaving labels and controls on top.
+class _WinterBurst extends FlowDelegate {
+  const _WinterBurst(this.progress);
+  final double progress;
+
+  static final flakes = [
+    for (final symbol in const [
+      '❄️',
+      '🎄',
+      '✨',
+      '⛄',
+      '❄️',
+      '🎁',
+      '🌟',
+      '🎅',
+      '❄️',
+      '🎄',
+      '✨',
+      '🎁',
+      '❄️',
+      '⛄',
+    ])
+      Text(symbol,
+          textScaler: TextScaler.noScaling,
+          style: const TextStyle(fontSize: 30, height: 1.2)),
+  ];
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    if (context.size.isEmpty) return;
+    final center = context.size.center(Offset.zero);
+    for (var i = 0; i < context.childCount; i++) {
+      final delay = (i % 3) * .045;
+      final t =
+          ((progress - delay) / (.88 - delay + (i % 2) * .1)).clamp(0.0, 1.0);
+      if (t <= 0 || t >= 1) continue;
+      final size = context.getChildSize(i)!;
+      final angle = 2 * math.pi * (i + .35) / context.childCount + .25 * t;
+      final direction = Offset.fromDirection(angle);
+      // Distance to the edge along this ray plus room for a rotated emoji.
+      final edge = math.min(
+          center.dx / direction.dx.abs(), center.dy / direction.dy.abs());
+      final distance = (edge + size.longestSide) * t * (1.35 - .35 * t);
+      final offset = direction * distance;
+      final position = center + offset;
+      // Keep the burst faint while it crosses the order and package numbers.
+      final clearance = math.max(offset.dx.abs() / (center.dx * .9),
+          offset.dy.abs() / (center.dy * .5));
+      final scale = (t * 5).clamp(0.0, 1.0) * (.78 + (i % 4) * .10);
+      context.paintChild(i,
+          opacity: (.16 + (clearance - .62) * 2.1).clamp(.16, 1.0),
+          transform: Matrix4.identity()
+            ..translateByDouble(position.dx, position.dy, 0, 1)
+            ..rotateZ((i.isEven ? 1 : -1) * (t - .25) * 1.4)
+            ..scaleByDouble(scale, scale, 1, 1)
+            ..translateByDouble(-size.width / 2, -size.height / 2, 0, 1));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WinterBurst oldDelegate) =>
+      oldDelegate.progress != progress;
 }
 
 class _AssignmentReceipt extends StatelessWidget {

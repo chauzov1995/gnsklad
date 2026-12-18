@@ -86,7 +86,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(app());
-    expect(find.byTooltip('Сканировать штрихкод'), findsOneWidget);
+    expect(find.byTooltip('Сканировать код'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '12');
     await tester.tap(find.byTooltip('Найти детали'));
     await tester.pump();
@@ -218,12 +218,12 @@ void main() {
       (tester) async {
     await tester.pumpWidget(app());
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    await tester.tap(find.byTooltip('Сканировать штрихкод'));
+    await tester.tap(find.byTooltip('Сканировать код'));
     expect(navigator.canPop(), isTrue);
     navigator.pop();
     await tester.pumpAndSettle();
     expect(paths, isEmpty);
-    await tester.tap(find.byTooltip('Сканировать штрихкод'));
+    await tester.tap(find.byTooltip('Сканировать код'));
     navigator.pop('3000000021');
     await tester.pumpAndSettle();
     expect(paths, ['$_path?id=21']);

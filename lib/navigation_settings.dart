@@ -14,6 +14,9 @@ class AppSection {
 }
 
 const glassDefectsSection = AppSection(3, 'Брак стекла', Icons.error_outlined);
+const cuttingSection = AppSection(
+    7, 'Раскрой керамики + стекло', Icons.content_cut,
+    shortLabel: 'Раскрой');
 
 const appSections = [
   AppSection(0, 'Поставщики', Icons.business_center),
@@ -23,6 +26,7 @@ const appSections = [
   AppSection(6, 'Внутренние браки', Icons.fact_check_outlined,
       shortLabel: 'Внутр. брак'),
   AppSection(5, 'Операции', Icons.build),
+  cuttingSection,
 ];
 
 class NavigationPreferences {

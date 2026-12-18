@@ -4,46 +4,80 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'camera_screen_sklad.dart';
+import 'code_scanner.dart';
+import 'navigation_settings.dart';
 import 'tehhclass.dart';
 import 'warehouse_photos.dart';
 
 class WarehousePhotosPage extends StatefulWidget {
   final List<CameraDescription> cameras;
-  const WarehousePhotosPage(this.cameras, {super.key});
+  final bool cutting;
+  const WarehousePhotosPage(this.cameras, {super.key}) : cutting = false;
+  const WarehousePhotosPage.cutting(this.cameras, {super.key}) : cutting = true;
   @override
   State<WarehousePhotosPage> createState() => _WarehouseState();
 }
 
 class _WarehouseState extends State<WarehousePhotosPage> {
+  WarehouseQueue get queue =>
+      widget.cutting ? WarehouseQueue.cutting : WarehouseQueue.instance;
   final input = TextEditingController();
   String order = '', notice = '';
+  String? _orderError;
   List<String> names = [];
   List<PhotoJob> local = [];
   bool hasQueuedPhotos = false;
   int generation = 0;
-  StreamSubscription? scanner, zebra;
+  late final StreamSubscription<String> _scans;
   @override
   void initState() {
     super.initState();
-    scanner = tehhclass.receiver.messages.listen((event) {
-      final d = event.data;
-      if (tehhclass.selectedIndex == 1 && d != null) {
-        final value = d['SCAN_BARCODE1'] ?? d['scandata'] ?? d['value'];
-        if (value != null) select(value.toString());
-      }
-    });
-    zebra = tehhclass.dw.onScanResult.listen((e) {
-      if (tehhclass.selectedIndex == 1) select(e.data);
-    });
-    WarehouseQueue.instance.addListener(refresh);
+    _scans = hardwareScans.listen(_onScan);
+    queue.addListener(refresh);
     refresh();
   }
 
+  Future<void> _scanCamera() async {
+    final code = await scanCode(context,
+        title: 'Номер заказа', validate: validateOrderCode);
+    if (code != null) _onScan(code);
+  }
+
+  void _onScan(String code) {
+    if (!mounted ||
+        tehhclass.selectedIndex != (widget.cutting ? cuttingSection.id : 1) ||
+        !canReceiveScan(context)) {
+      return;
+    }
+    final error = validateOrderCode(code);
+    if (error != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error)));
+      return;
+    }
+    select(code);
+  }
+
+  void _submitOrder(String value) {
+    final number = value.trim();
+    final error = validateOrderCode(number);
+    if (error != null) {
+      setState(() => _orderError = error);
+      return;
+    }
+    select(number);
+  }
+
   void select(String value) {
-    final next = value.trim();
-    input.text = next;
+    if (widget.cutting) FocusScope.of(context).unfocus();
+    input.text = value.trim();
+    _setOrder(input.text);
+  }
+
+  void _setOrder(String next) {
     setState(() {
       order = next;
+      _orderError = null;
       names = [];
       local = [];
       notice = '';
@@ -54,7 +88,7 @@ class _WarehouseState extends State<WarehousePhotosPage> {
   Future<void> refresh() async {
     final g = ++generation;
     final current = order;
-    final jobs = await WarehouseQueue.instance.jobs();
+    final jobs = await queue.jobs();
     if (!mounted || g != generation) return;
     setState(() {
       hasQueuedPhotos = jobs.isNotEmpty;
@@ -62,7 +96,7 @@ class _WarehouseState extends State<WarehousePhotosPage> {
     });
     if (!WarehouseQueue.orderPattern.hasMatch(current)) return;
     try {
-      final result = await PhotoApi.list(current);
+      final result = await PhotoApi.list(current, cutting: widget.cutting);
       if (mounted && g == generation) {
         setState(() {
           names = result;
@@ -80,9 +114,8 @@ class _WarehouseState extends State<WarehousePhotosPage> {
 
   @override
   void dispose() {
-    WarehouseQueue.instance.removeListener(refresh);
-    scanner?.cancel();
-    zebra?.cancel();
+    queue.removeListener(refresh);
+    _scans.cancel();
     input.dispose();
     super.dispose();
   }
@@ -96,7 +129,7 @@ class _WarehouseState extends State<WarehousePhotosPage> {
             await Navigator.push(
                 context,
                 MaterialPageRoute(
-                    builder: (_) => archiveName == null
+                    builder: (_) => archiveName == null || widget.cutting
                         ? preview(full())
                         : _ArchivePreview(order, archiveName)));
             if (mounted) await refresh();
@@ -112,18 +145,175 @@ class _WarehouseState extends State<WarehousePhotosPage> {
     return tile(pic(small: true), () => pic());
   }
 
+  Future<void> _addPhotos() async {
+    final target = order;
+    if (validateOrderCode(target) != null) return;
+    final destination = queue;
+    await Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) => camera_screen_sklad(
+                name: target,
+                cameras: widget.cameras,
+                photoQueue: destination)));
+    if (mounted) await refresh();
+  }
+
+  List<Widget> get _actions => [
+        if (hasQueuedPhotos)
+          IconButton(
+              tooltip: 'Очередь всех заказов',
+              icon: const Icon(Icons.cloud_upload_outlined),
+              onPressed: () {
+                final destination = queue;
+                Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => _QueuePage(destination)));
+              }),
+        ScanButton(onPressed: _scanCamera),
+      ];
+
+  List<Widget> _photos() => [
+        for (final j in local) localTile(j),
+        for (final n in names)
+          if (!local.any((j) => n == '${j.order}_${j.id}.jpg'))
+            tile(
+                _RemotePhoto(order, n,
+                    cutting: widget.cutting,
+                    small: true,
+                    key: ValueKey('$order/$n')),
+                () => _RemotePhoto(order, n, cutting: widget.cutting),
+                archiveName: n)
+      ];
+
+  Widget _cuttingPage(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(cuttingSection.label,
+            maxLines: 2, style: const TextStyle(fontSize: 18, height: 1.1)),
+        actions: _actions,
+      ),
+      body: SafeArea(
+        top: false,
+        child: order.isEmpty
+            ? ListView(
+                padding: const EdgeInsets.all(16),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                children: [
+                  TextField(
+                    controller: input,
+                    autofocus: input.text.isNotEmpty,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) {
+                      if (_orderError != null) {
+                        setState(() => _orderError = null);
+                      }
+                    },
+                    onSubmitted: _submitOrder,
+                    decoration: InputDecoration(
+                      labelText: 'Номер заказа',
+                      hintText: '5 или 6 цифр',
+                      border: const OutlineInputBorder(),
+                      errorText: _orderError,
+                      errorMaxLines: 2,
+                      suffixIcon: IconButton(
+                        tooltip: 'Открыть заказ',
+                        icon: const Icon(Icons.search),
+                        onPressed: () => _submitOrder(input.text),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 40),
+                  Center(
+                    child: IconButton(
+                      onPressed: _scanCamera,
+                      icon: const Icon(Icons.qr_code_scanner),
+                      tooltip: 'Сканировать заказ',
+                      iconSize: 56,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text('Или отсканируйте код заказа',
+                      textAlign: TextAlign.center),
+                ],
+              )
+            : RefreshIndicator(
+                onRefresh: refresh,
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(children: [
+                                Expanded(
+                                  child: Text('Заказ № $order',
+                                      style: theme.textTheme.headlineSmall),
+                                ),
+                                IconButton(
+                                  tooltip: 'Изменить номер заказа',
+                                  icon: const Icon(Icons.edit_outlined),
+                                  onPressed: () {
+                                    input.selection = TextSelection(
+                                        baseOffset: 0,
+                                        extentOffset: order.length);
+                                    _setOrder('');
+                                  },
+                                ),
+                              ]),
+                              const SizedBox(height: 16),
+                              FilledButton.icon(
+                                onPressed: _addPhotos,
+                                icon: const Icon(Icons.add_a_photo_outlined),
+                                label: const Text('Добавить фото'),
+                                style: FilledButton.styleFrom(
+                                    minimumSize: const Size.fromHeight(52)),
+                              ),
+                              if (local.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 12),
+                                  child:
+                                      Text('Ожидают отправки: ${local.length}'),
+                                ),
+                              if (notice.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 12),
+                                  child: Text(notice,
+                                      style: TextStyle(
+                                          color: theme.colorScheme.error)),
+                                ),
+                            ]),
+                      ),
+                    ),
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverGrid.extent(
+                        maxCrossAxisExtent: 150,
+                        mainAxisSpacing: 6,
+                        crossAxisSpacing: 6,
+                        children: _photos(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.cutting) return _cuttingPage(context);
     final valid = WarehouseQueue.orderPattern.hasMatch(order);
     return Scaffold(
-        appBar: AppBar(title: const Text('Ящик с фурнитурой'), actions: [
-          if (hasQueuedPhotos)
-            IconButton(
-                tooltip: 'Очередь всех заказов',
-                icon: const Icon(Icons.cloud_upload_outlined),
-                onPressed: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => const _QueuePage()))),
-        ]),
+        appBar:
+            AppBar(title: const Text('Ящик с фурнитурой'), actions: _actions),
         body: Column(children: [
           const SizedBox(height: 8),
           Padding(
@@ -133,16 +323,7 @@ class _WarehouseState extends State<WarehousePhotosPage> {
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   onChanged: (_) {
-                    if (order.isNotEmpty) {
-                      setState(() {
-                        generation++;
-                        order = '';
-                        names = [];
-                        local = [];
-                        notice = '';
-                      });
-                      refresh();
-                    }
+                    if (order.isNotEmpty) _setOrder('');
                   },
                   onSubmitted: select,
                   decoration: InputDecoration(
@@ -165,30 +346,12 @@ class _WarehouseState extends State<WarehousePhotosPage> {
                   padding: const EdgeInsets.all(2),
                   mainAxisSpacing: 2,
                   crossAxisSpacing: 2,
-                  children: [
-                for (final j in local) localTile(j),
-                for (final n in names)
-                  if (!local.any((j) => n == '${j.order}_${j.id}.jpg'))
-                    tile(
-                        _RemotePhoto(order, n,
-                            small: true, key: ValueKey('$order/$n')),
-                        () => _RemotePhoto(order, n),
-                        archiveName: n)
-              ]))
+                  children: _photos()))
         ]),
         floatingActionButton: !valid
             ? null
             : FloatingActionButton(
-                child: const Icon(Icons.photo_camera),
-                onPressed: () async {
-                  final target = order;
-                  await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => camera_screen_sklad(
-                              name: target, cameras: widget.cameras)));
-                  if (mounted) refresh();
-                }));
+                onPressed: _addPhotos, child: const Icon(Icons.photo_camera)));
   }
 }
 
@@ -257,15 +420,16 @@ class _ArchivePreviewState extends State<_ArchivePreview> {
 
 class _RemotePhoto extends StatefulWidget {
   final String order, name;
-  final bool small;
-  const _RemotePhoto(this.order, this.name, {this.small = false, super.key});
+  final bool small, cutting;
+  const _RemotePhoto(this.order, this.name,
+      {this.small = false, this.cutting = false, super.key});
   @override
   State<_RemotePhoto> createState() => _RemoteState();
 }
 
 class _RemoteState extends State<_RemotePhoto> {
   late final Future<Uint8List> bytes = PhotoApi.request(
-      '${PhotoApi.listPath(widget.order)}/${Uri.encodeComponent(widget.name)}');
+      '${PhotoApi.listPath(widget.order, cutting: widget.cutting)}/${Uri.encodeComponent(widget.name)}');
   @override
   Widget build(BuildContext context) => FutureBuilder<Uint8List>(
       future: bytes,
@@ -279,10 +443,10 @@ class _RemoteState extends State<_RemotePhoto> {
 }
 
 class _QueuePage extends StatelessWidget {
-  const _QueuePage();
+  const _QueuePage(this.q);
+  final WarehouseQueue q;
   @override
   Widget build(BuildContext context) {
-    final q = WarehouseQueue.instance;
     return Scaffold(
         appBar: AppBar(title: const Text('Очередь этого устройства')),
         body: AnimatedBuilder(

@@ -510,6 +510,63 @@ void main() {
   });
 
   for (final reduceMotion in [false, true]) {
+    testWidgets(
+        'a lost reply shows the exact pair, never celebrates or retries (reduce motion: $reduceMotion)',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 533);
+      addTearDown(tester.view.reset);
+      final scans = StreamController<String>.broadcast(sync: true);
+      final late = Completer<http.Response>();
+      var attempts = 0;
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduceMotion),
+          child: tars(
+            scans: scans.stream,
+            loadCatalog: () async => {1: 'ФМ 001'},
+            sendAssignment: (package, container) {
+              attempts++;
+              return late.future;
+            },
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      Color background() => tester
+          .widget<ColoredBox>(find
+              .ancestor(
+                  of: find.byType(Scaffold), matching: find.byType(ColoredBox))
+              .first)
+          .color;
+      final idle = background();
+      scans.add('12890401');
+      scans.add('1500000001');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 14));
+      expect(background(), idle);
+      expect(find.byType(Card), findsNothing);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 165));
+      expect(background(), reduceMotion ? idle : const Color(0xFFFF747C));
+      expect(find.text('Ответ сервера не получен'), findsOneWidget);
+      expect(find.textContaining('12890401 в таре «ФМ 001»').hitTestable(),
+          findsOneWidget);
+      expect(find.text('🎅'), findsNothing);
+      late.complete(assignmentResponse(890401));
+      await tester.pumpAndSettle();
+      expect(background(), idle);
+      expect(attempts, 1);
+      expect(find.textContaining('Ответ сервера получен'), findsNothing);
+      expect(find.text('Ответ сервера не получен'), findsOneWidget);
+      await tester.tap(find.byTooltip('Скрыть сообщение'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Card), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await scans.close();
+    });
+
     testWidgets('receipt feedback on a handheld (reduce motion: $reduceMotion)',
         (tester) async {
       tester.view.devicePixelRatio = 1.5;
@@ -552,13 +609,22 @@ void main() {
       await tester.pump(const Duration(milliseconds: 165));
       final peak = screenColor();
       expect(peak, reduceMotion ? idle : const Color(0xFF9EE2B5));
+      final santa = find.text('🎅');
+      expect(santa, reduceMotion ? findsNothing : findsOneWidget);
+      final center = tester.getCenter(background);
+      final distance =
+          reduceMotion ? 0.0 : (tester.getCenter(santa) - center).distance;
       expect(find.text('U1'), findsOneWidget);
       expect(
           find.ancestor(
               of: find.text('U1'), matching: find.byType(DecoratedBox)),
           findsNothing);
       await tester.pump(const Duration(milliseconds: 385));
-      if (!reduceMotion) expect(screenColor(), isNot(peak));
+      if (!reduceMotion) {
+        expect(screenColor(), isNot(peak));
+        expect(
+            (tester.getCenter(santa) - center).distance, greaterThan(distance));
+      }
       scans.add('12000002');
       await tester.pump();
       expect(find.text('U2'), findsOneWidget);
@@ -566,12 +632,65 @@ void main() {
       expect(screenColor(), peak);
       await tester.pumpAndSettle();
       expect(screenColor(), idle);
+      expect(santa, findsNothing);
       expect(find.text('Заказ 15'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await scans.close();
     });
   }
+
+  testWidgets(
+      'bulk scanning replaces stale success with red on invalid receipts',
+      (tester) async {
+    final scans = StreamController<String>.broadcast(sync: true);
+    final replies = [
+      assignmentResponse(1),
+      http.Response('unavailable', 503),
+      http.Response('[]', 200),
+      assignmentResponse(123),
+      http.Response('[{"ID":2,"MAGAZINE_ID":128203,"CONCATENATION":""}]', 200),
+      assignmentResponse(2),
+    ].iterator;
+    await tester.pumpWidget(MaterialApp(
+      home: tars(
+        scans: scans.stream,
+        loadCatalog: () async => {1: 'ФМ 001'},
+        sendAssignment: (package, container) async {
+          replies.moveNext();
+          return replies.current;
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+    scans.add('1500000001');
+    scans.add('12000001');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 165));
+    expect(find.text('U1'), findsOneWidget);
+    expect(find.text('🎅'), findsOneWidget);
+    for (var i = 0; i < 4; i++) {
+      scans.add('12000002');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 165));
+      final screen = find
+          .ancestor(
+              of: find.byType(Scaffold), matching: find.byType(ColoredBox))
+          .first;
+      expect(tester.widget<ColoredBox>(screen).color, const Color(0xFFFF747C));
+      expect(find.text('Привязка не подтверждена'), findsOneWidget);
+      expect(find.textContaining('12000002 в таре «ФМ 001»'), findsOneWidget);
+      expect(find.text('U1'), findsNothing);
+      expect(find.text('🎅'), findsNothing);
+      await tester.pumpAndSettle();
+    }
+    scans.add('12000002');
+    await tester.pump();
+    expect(find.text('U2'), findsOneWidget);
+    expect(find.text('Привязка не подтверждена'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await scans.close();
+  });
 
   for (final (size, fontScale) in [
     (const Size(240, 320), 1.0),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:camera/camera.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'photo_camera_controller.dart';
 import 'warehouse_photos.dart';
 import 'defect_photos.dart';
 
@@ -13,6 +14,7 @@ class camera_screen_sklad extends StatefulWidget {
   final String name;
   final int politon;
   final bool brak;
+  final WarehouseQueue? photoQueue;
   final String iddetal;
   // Return temporary images to the form without touching either delivery queue.
   final bool draftOnly;
@@ -23,6 +25,7 @@ class camera_screen_sklad extends StatefulWidget {
       required this.cameras,
       this.politon = 0,
       this.brak = false,
+      this.photoQueue,
       this.draftOnly = false,
       this.iddetal = ""})
       : super(key: key);
@@ -34,36 +37,24 @@ class camera_screen_sklad extends StatefulWidget {
 class _camera_screen_skladState extends State<camera_screen_sklad> {
   @override
   void initState() {
-    initializeCamera(selectedCamera); //Initially selectedCamera = 0
-
     super.initState();
+    if (widget.cameras.isNotEmpty) {
+      _controller = PhotoCameraController(widget.cameras.first);
+      _initializeControllerFuture = _controller.initialize();
+    }
   }
 
   WarehouseQueue get queue =>
-      widget.brak ? DefectPhotos.queue : WarehouseQueue.instance;
+      widget.photoQueue ?? (widget.brak ? DefectPhotos.queue : WarehouseQueue.instance);
 
   late CameraController _controller; //To control the camera
-  late Future<void>
-      _initializeControllerFuture; //Future to wait until camera initializes
-  int selectedCamera = 0;
+  Future<void>? _initializeControllerFuture;
   List<File> capturedImages = [];
-
-  initializeCamera(int cameraIndex) async {
-    _controller = CameraController(
-      // Get a specific camera from the list of available cameras.
-      widget.cameras[cameraIndex],
-      // Define the resolution to use.
-      ResolutionPreset.max,
-    );
-
-    // Next, initialize the controller. This returns a Future.
-    _initializeControllerFuture = _controller.initialize();
-  }
 
   @override
   void dispose() {
     // Dispose of the controller when the widget is disposed.
-    _controller.dispose();
+    if (widget.cameras.isNotEmpty) _controller.dispose();
     super.dispose();
   }
 
@@ -110,8 +101,7 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
 
   Future<void> delaydoto() async {
     {
-      // return;
-
+      if (widget.cameras.isEmpty) return;
       if (animphoto) return;
       setState(() {
         animphoto = true;
@@ -199,7 +189,7 @@ class _camera_screen_skladState extends State<camera_screen_sklad> {
                   child: FutureBuilder<void>(
                 future: _initializeControllerFuture,
                 builder: (context, snapshot) {
-                  if (snapshot.hasError && widget.draftOnly) {
+                  if (snapshot.hasError || widget.cameras.isEmpty) {
                     return const Center(child: Text(
                       'Камера недоступна. Можно выбрать фото из галереи.',
                       textAlign: TextAlign.center,

@@ -9,6 +9,7 @@ import 'package:gnsklad/postavshikir.dart';
 import 'package:gnsklad/profile.dart';
 import 'package:gnsklad/tars.dart';
 import 'package:gnsklad/tehhclass.dart';
+import 'package:gnsklad/update_action.dart';
 import 'package:gnsklad/update_service.dart';
 
 import 'brak.dart';
@@ -46,7 +47,7 @@ class MyApp extends StatefulWidget {
     colorScheme: ColorScheme.fromSeed(
       seedColor: _brandColor,
       primary: _brandColor,
-      onPrimary: Colors.black,
+      onPrimary: Colors.white,
     ),
   );
 
@@ -103,6 +104,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     setState(() {});
     if (FactoryApi.access.value == FactoryAccess.ready) {
       WarehouseQueue.instance.kick();
+      WarehouseQueue.cutting.kick();
       DefectPhotos.queue.kick();
       SupplierQueue.instance.kick();
       unawaited(DeviceJournal.current?.flush());
@@ -123,6 +125,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && mounted) {
       _syncJournal();
       WarehouseQueue.instance.kick();
+      WarehouseQueue.cutting.kick();
       DefectPhotos.queue.kick();
       SupplierQueue.instance.kick();
     }
@@ -153,7 +156,9 @@ class MyHomePage extends StatefulWidget {
 }
 
 class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
-  final UpdateService updateService = UpdateService();
+  // The downloaded package belongs to the device, even after a shift change.
+  static final _updates = UpdateService();
+  Timer? _updateTimer;
   List<int> _sections = List.of(NavigationPreferences.defaults);
   int _preferencesRequest = 0;
 
@@ -197,22 +202,31 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) updateService.checkForUpdate(context);
-    });
+    if (Platform.isAndroid) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_updates.checkForUpdate());
+      });
+      _updateTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+        if (WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed) {
+          unawaited(_updates.checkForUpdate());
+        }
+      });
+    }
     _loadNavigation();
   }
 
   @override
   void dispose() {
+    _updateTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      updateService.checkForUpdate(context);
+    if (Platform.isAndroid && state == AppLifecycleState.resumed && mounted) {
+      unawaited(_updates.checkForUpdate());
     }
   }
 
@@ -227,7 +241,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
     final labelSize = _sections.contains(glassDefectsSection.id)
         ? (tabWidth / 6).clamp(10.0, 14.0)
         : 14.0;
-    return Scaffold(
+    final home = Scaffold(
       body: IndexedStack(
         index: tehhclass.selectedIndex,
         children: [
@@ -247,6 +261,10 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             active: tehhclass.selectedIndex == 6,
             cameras: _cameras,
           ),
+          if (tehhclass.selectedIndex == cuttingSection.id)
+            WarehousePhotosPage.cutting(_cameras)
+          else
+            const SizedBox.shrink(),
         ],
       ),
       bottomNavigationBar: BottomNavigationBar(
@@ -271,6 +289,7 @@ class _MyHomePageState extends State<MyHomePage> with WidgetsBindingObserver {
             _onItemTapped(index == _sections.length ? 4 : _sections[index]),
       ),
     );
+    return UpdateScope(notifier: _updates, child: home);
   }
 }
 

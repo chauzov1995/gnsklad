@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'employee_session.dart';
 import 'navigation_settings.dart';
 import 'tehhclass.dart';
+import 'update_action.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage(
@@ -67,11 +68,14 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               const SizedBox(width: 12),
               // Имя и фамилия
-              Column(
+              Expanded(
+                  child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     userNik,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w600,
@@ -80,16 +84,19 @@ class _ProfilePageState extends State<ProfilePage> {
                   const SizedBox(height: 2),
                   Text(
                     tehhclass.FIO,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 14,
                       color: Colors.grey[600],
                     ),
                   ),
                 ],
-              ),
+              )),
             ],
           ),
           actions: [
+            const UpdateAction(),
             IconButton(
               icon: const Icon(Icons.logout, color: Colors.black),
               tooltip: 'Выход',
@@ -107,24 +114,27 @@ class _ProfilePageState extends State<ProfilePage> {
               topRight: Radius.circular(32),
             ),
           ),
-          child: ListView(
-            children: [
-              for (final section in appSections)
+          child: Material(
+            type: MaterialType.transparency,
+            child: ListView(
+              children: [
+                for (final section in appSections)
+                  ListTile(
+                    leading: Icon(section.icon,
+                        color: Theme.of(context).colorScheme.primary),
+                    title: Text(section.label),
+                    onTap: () => widget.onOpenSection(section.id),
+                  ),
+                const Divider(),
                 ListTile(
-                  leading: Icon(section.icon,
-                      color: Theme.of(context).colorScheme.primary),
-                  title: Text(section.label),
-                  onTap: () => widget.onOpenSection(section.id),
+                  leading: const Icon(Icons.tune),
+                  title: const Text('Настройка вкладок'),
+                  subtitle:
+                      const Text('Выбор и порядок функций на нижней панели'),
+                  onTap: widget.onConfigureNavigation,
                 ),
-              const Divider(),
-              ListTile(
-                leading: const Icon(Icons.tune),
-                title: const Text('Настройка вкладок'),
-                subtitle:
-                    const Text('Выбор и порядок функций на нижней панели'),
-                onTap: widget.onConfigureNavigation,
-              ),
-            ],
+              ],
+            ),
           ),
         ));
   }

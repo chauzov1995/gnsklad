@@ -177,9 +177,33 @@ void main() {
     final jpeg =
         await PhotoApi.request('${PhotoApi.listPath('12345')}/${names.single}');
     expect(jpeg.take(2), [255, 216]);
+    // A restart between capture and confirmation must not route a cutting
+    // photo through the warehouse box endpoint.
+    final rootCut = Directory('${tmp.path}/cutting-v1');
+    final cutting = WarehouseQueue.forCutting(rootCut);
+    await cutting.recover();
+    final cut = await cutting.stage('12345', 0, source);
+    final restarted = WarehouseQueue.forCutting(rootCut);
+    await restarted.recover();
+    await restarted.deliver(cut);
+    await restarted.drain();
+    expect(await restarted.jobs(), isEmpty);
+    final file = '12345_${cut.id}.jpg';
+    expect(await PhotoApi.list('12345', cutting: true), [file]);
+    expect(await PhotoApi.list('12345'), names);
+    final orderFolder = '${root.path}/10000/12000/12300/12345 test';
+    final stored = File('$orderFolder/Раскрой керамики + стекло/$file');
+    expect(
+        await stored.readAsBytes(),
+        await PhotoApi.request(
+            '${PhotoApi.listPath('12345', cutting: true)}/$file'));
+    expect(
+        await File('$orderFolder/ящик с фурнитурой/$file').exists(), isFalse);
+    expect(await File('$orderFolder/политон/$file').exists(), isFalse);
     await PhotoApi.delete(j.order, names.single);
     await PhotoApi.delete(j.order, names.single);
     expect(await PhotoApi.list(j.order), isEmpty);
+    expect(await PhotoApi.list(j.order, cutting: true), [file]);
     await expectLater(PhotoApi.upload(j), throwsA(isA<PhotoCancelled>()));
     await q.drain();
     expect(await q.jobs(), isEmpty);

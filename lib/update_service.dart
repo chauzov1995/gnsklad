@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
@@ -150,144 +150,177 @@ Future<void> downloadUpdate(http.Client client, Uri uri, File file,
   }
 }
 
-class UpdateService {
-  static const _channel = MethodChannel('gnsklad/updates');
-  // Always validate the server certificate when downloading an update.
+class UpdateService extends ChangeNotifier {
+  UpdateService({
+    http.Client Function()? createClient,
+    Future<Directory> Function()? cacheDirectory,
+    Future<void> Function(String)? openInstaller,
+  })  : _client = createClient ?? _createClient,
+        _cache = cacheDirectory ?? getTemporaryDirectory,
+        _open = openInstaller ?? _openInstaller;
+
+  static const _apk = MethodChannel('gnsklad/apk');
+  static const _permissions = MethodChannel('gnsklad/updates');
+  static const checkInterval = Duration(minutes: 15);
   static http.Client _createClient() => IOClient(
       HttpClient()..badCertificateCallback = (cert, host, port) => false);
-  bool _busy = false;
-  DateTime? _lastCheck;
 
-  Future<void> checkForUpdate(BuildContext context,
-      {bool force = false}) async {
-    if (!Platform.isAndroid || _busy) return;
-    if (!force &&
-        _lastCheck != null &&
-        DateTime.now().difference(_lastCheck!) < const Duration(minutes: 15)) {
-      return;
+  final http.Client Function() _client;
+  final Future<Directory> Function() _cache;
+  final Future<void> Function(String) _open;
+  bool _checking = false;
+  bool _installing = false;
+  DateTime? _lastCheck;
+  ({File file, UpdateRelease release})? _ready;
+
+  UpdateRelease? get ready => _ready?.release;
+  bool get installing => _installing;
+
+  // Android verifies package name, signer, version and upgrade direction.
+  // Legacy manifests omit the build number, so use the one from the APK.
+  Future<UpdateRelease> _verify(File file, UpdateRelease expected) async {
+    final build = await _apk.invokeMethod<int>('validateApk', {
+      'path': file.path,
+      'version': expected.version,
+      'build': expected.build,
+    });
+    if (build == null ||
+        build <= 0 ||
+        (expected.build != null && build != expected.build)) {
+      throw const FormatException('Не удалось проверить сборку');
     }
-    _busy = true;
-    _lastCheck = DateTime.now();
+    return UpdateRelease(expected.version, build);
+  }
+
+  static Future<void> _remove(File file) async {
     try {
-      final info = await PackageInfo.fromPlatform();
-      final update = await findUpdate(_createClient);
-      final release = update.release;
-      debugPrint(
-          'Проверка обновлений: ${update.source.manifestUrl}, версия ${release.version}');
-      if (!release.isNewerThan(info.version, int.parse(info.buildNumber)) ||
-          !context.mounted) {
-        return;
-      }
-      final accepted = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Доступно обновление'),
-          content: Text('Скачать и установить версию ${release.version}?'),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Позже')),
-            FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Обновить')),
-          ],
-        ),
-      );
-      if (accepted == true && context.mounted) {
-        final client = _createClient();
-        try {
-          await _downloadAndInstall(context, client, update);
-        } finally {
-          client.close();
-        }
-      }
-    } catch (e) {
-      // A failed background check must not block work or claim there are no updates.
-      debugPrint('Не удалось проверить обновление: $e');
-    } finally {
-      _busy = false;
+      if (await file.exists()) await file.delete();
+    } on FileSystemException catch (error) {
+      debugPrint('Не удалось очистить кэш обновлений: $error');
     }
   }
 
-  Future<void> _downloadAndInstall(
-      BuildContext context, http.Client client, AvailableUpdate update) async {
-    final release = update.release;
-    final progress = ValueNotifier<double?>(null);
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final route = DialogRoute<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => PopScope(
-          canPop: false,
-          child: AlertDialog(
-            title: const Text('Скачивание обновления'),
-            content: ValueListenableBuilder<double?>(
-              valueListenable: progress,
-              builder: (_, value, __) =>
-                  Column(mainAxisSize: MainAxisSize.min, children: [
-                LinearProgressIndicator(value: value),
-                const SizedBox(height: 12),
-                Text(value == null
-                    ? 'Подключение к серверу…'
-                    : '${(value * 100).floor()}%'),
-              ]),
-            ),
-          )),
-    );
-    unawaited(navigator.push(route));
-    File? file;
-    try {
-      final dir = await getTemporaryDirectory();
-      file = File('${dir.path}/update.apk');
-      await downloadUpdate(client, _freshUri(update.source.apkUrl), file,
-          (value) => progress.value = value);
-      // Verify the downloaded archive against this app and the installed build.
-      await _channel.invokeMethod('validateApk', {
-        'path': file.path,
-        'version': release.version,
-        'build': release.build,
-      });
-      if (route.isActive) navigator.removeRoute(route);
-      if (!context.mounted) return;
-      final allowed =
-          await _channel.invokeMethod<bool>('requestInstallPermission');
-      if (allowed != true) {
-        throw const FormatException(
-            'Разрешите установку обновлений для приложения «Склад» и повторите попытку');
+  Future<void> _restore(Directory dir, int installed) async {
+    // Only completed downloads have a versioned name. A terminated process
+    // can leave a partial APK, but it can never become an install candidate.
+    final pattern = RegExp(r'^(\d+\.\d+\.\d+)-(\d+)\.apk$');
+    await for (final file in dir.list(followLinks: false)) {
+      if (file is! File) continue;
+      final match = pattern.firstMatch(file.uri.pathSegments.last);
+      if (match == null) continue;
+      final build = int.tryParse(match[2]!);
+      if (build == null || build <= (ready?.build ?? installed)) {
+        await _remove(file);
+        continue;
       }
-      final result = await OpenFilex.open(file.path,
-          type: 'application/vnd.android.package-archive');
-      if (result.type != ResultType.done) {
-        throw FormatException(
-            'Не удалось открыть установщик: ${result.message}');
+      try {
+        final verified = await _verify(file, UpdateRelease(match[1]!, build));
+        final previous = _ready;
+        _ready = (file: file, release: verified);
+        if (previous != null) await _remove(previous.file);
+      } on PlatformException {
+        await _remove(file);
+      } on FormatException {
+        await _remove(file);
+      }
+    }
+    if (_ready != null) notifyListeners();
+  }
+
+  Future<void> checkForUpdate({bool force = false}) async {
+    if (_checking || _installing) return;
+    if (!force &&
+        _lastCheck != null &&
+        DateTime.now().difference(_lastCheck!) < checkInterval) {
+      return;
+    }
+    _checking = true;
+    _lastCheck = DateTime.now();
+    try {
+      final info = await PackageInfo.fromPlatform();
+      final installed = int.parse(info.buildNumber);
+      final dir = Directory('${(await _cache()).path}/sklad-updates');
+      await dir.create(recursive: true);
+      final partial = File('${dir.path}/pending.apk');
+      await _remove(partial);
+      if (_ready != null && !await _ready!.file.exists()) {
+        _ready = null;
+        notifyListeners();
+      }
+      if (_ready == null) await _restore(dir, installed);
+
+      final update = await findUpdate(_client);
+      final release = update.release;
+      final previous = _ready;
+      if (_installing ||
+          !release.isNewerThan(info.version, installed) ||
+          (previous != null &&
+              !release.isNewerThan(
+                  previous.release.version, previous.release.build!))) {
+        return;
+      }
+
+      final client = _client();
+      try {
+        await downloadUpdate(
+            client, _freshUri(update.source.apkUrl), partial, (_) {});
+        final verified = await _verify(partial, release);
+        if (_installing || verified.build! <= (ready?.build ?? installed)) {
+          return;
+        }
+        final target = await partial
+            .rename('${dir.path}/${verified.version}-${verified.build}.apk');
+        _ready = (file: target, release: verified);
+        notifyListeners();
+        if (previous != null && !_installing) await _remove(previous.file);
+      } finally {
+        client.close();
+        await _remove(partial);
       }
     } catch (e) {
-      if (file != null && await file.exists()) await file.delete();
-      if (route.isActive) navigator.removeRoute(route);
-      if (!context.mounted) return;
-      final message = e is TimeoutException
-          ? 'Скачивание прервано: сервер не отвечает. Попробуйте ещё раз.'
-          : e is PlatformException
-              ? (e.message ?? 'Не удалось подготовить установку')
-              : e is FormatException
-                  ? e.message
-                  : 'Не удалось скачать обновление. Проверьте подключение и свободное место.';
-      await showDialog<void>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-                title: const Text('Обновление не установлено'),
-                content: Text(message),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Понятно'))
-                ],
-              ));
+      // Connectivity and download errors must not interrupt an operator.
+      debugPrint('Не удалось подготовить обновление: $e');
     } finally {
-      if (route.isActive) navigator.removeRoute(route);
-      // The route may still be finishing its removal animation.
-      await route.completed;
-      progress.dispose();
+      _checking = false;
+    }
+  }
+
+  static Future<void> _openInstaller(String path) async {
+    final result = await OpenFilex.open(path,
+        type: 'application/vnd.android.package-archive');
+    if (result.type != ResultType.done) {
+      throw FormatException('Не удалось открыть установщик: ${result.message}');
+    }
+  }
+
+  // This is the only path to Android's permission UI and package installer.
+  Future<String?> install() async {
+    final selected = _ready;
+    if (selected == null || _installing) return null;
+    _installing = true;
+    notifyListeners();
+    try {
+      final allowed =
+          await _permissions.invokeMethod<bool>('requestInstallPermission');
+      if (allowed != true) {
+        return 'Разрешите установку обновлений для приложения «Склад» и повторите попытку.';
+      }
+      try {
+        if (!await selected.file.exists()) throw const FormatException();
+        await _verify(selected.file, selected.release);
+      } catch (_) {
+        if (_ready == selected) _ready = null;
+        await _remove(selected.file);
+        _lastCheck = null;
+        return 'Файл обновления недоступен. Приложение скачает его заново.';
+      }
+      await _open(selected.file.path);
+      return null;
+    } catch (e) {
+      return 'Не удалось открыть установщик. Повторите попытку.';
+    } finally {
+      _installing = false;
+      notifyListeners();
     }
   }
 }

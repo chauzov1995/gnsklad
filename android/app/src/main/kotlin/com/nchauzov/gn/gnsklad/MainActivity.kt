@@ -17,6 +17,7 @@ class MainActivity: FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         registerSessionVault(this, messenger)
+        registerCameraHandoff(applicationContext, messenger)
         MethodChannel(messenger, "gnsklad/device-journal").setMethodCallHandler { call, result ->
             if (call.method != "identity") {
                 result.notImplemented()
@@ -60,7 +61,9 @@ class MainActivity: FlutterActivity() {
                     result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "gnsklad/updates")
+        // Reading a large archive and checking signatures must not stall the UI.
+        MethodChannel(messenger, "gnsklad/apk", io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
+            messenger.makeBackgroundTaskQueue())
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
@@ -84,8 +87,18 @@ class MainActivity: FlutterActivity() {
                             check(expected == null || versionCode(apk) == expected) {
                                 "Номер сборки APK не совпадает с записью на сервере. Попробуйте позже."
                             }
-                            result.success(true)
+                            result.success(versionCode(apk))
                         }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("invalid_apk", e.message, null)
+                }
+            }
+        MethodChannel(messenger, "gnsklad/updates")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
                         "requestInstallPermission" -> {
                             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
                                 result.success(true)

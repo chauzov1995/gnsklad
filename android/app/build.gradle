@@ -52,5 +52,7 @@ flutter {
 }
 
 dependencies {
-
+    // Same CameraX version as camera_android_camerax. The scanner uses Camera1.
+    implementation "androidx.camera:camera-lifecycle:1.4.1"
+    implementation "com.google.guava:guava:33.4.0-android"
 }

@@ -4,6 +4,17 @@ const { pipeline } = require('node:stream/promises');
 const { check } = require('./business.cjs');
 
 const routes = [
+  ['GET', /^\/v1\/warehouse\/\d{5,6}\/cutting-photos$/, []],
+  [
+    'GET',
+    /^\/v1\/warehouse\/\d{5,6}\/cutting-photos\/\d{5,6}_(?:\d+|[a-f0-9]{32})\.jpg$/i,
+    [],
+  ],
+  [
+    'PUT',
+    /^\/v1\/warehouse\/\d{5,6}\/cutting-photos\/[a-f0-9]{32}$/,
+    ['capturedAt'],
+  ],
   ['GET', /^\/v1\/warehouse\/\d{5,6}\/photos$/, []],
   [
     'GET DELETE',

@@ -220,6 +220,9 @@ test('archive data and common names cannot select an admin route or import optio
     mediaRoute(verb, new URL(path, 'http://fixture'));
   for (const [verb, path] of [
     ['GET', '/v1/defects/files/-17'],
+    ['GET', '/v1/warehouse/123456/cutting-photos'],
+    ['GET', '/v1/warehouse/123456/cutting-photos/123456_' + 'a'.repeat(32) + '.jpg'],
+    ['PUT', '/v1/warehouse/123456/cutting-photos/' + 'a'.repeat(32) + '?capturedAt=1700000000000'],
     ['GET', '/v1/suppliers/0/documents'],
     ['GET', '/v1/suppliers/44/documents/01.12.2026_6856.pdf'],
     [
@@ -232,6 +235,9 @@ test('archive data and common names cannot select an admin route or import optio
     accept(verb, path);
   for (const [verb, path] of [
     ['PUT', '/v1/defects/orders/111111/' + 'a'.repeat(32) + '?historic=55'],
+    ['PUT', '/v1/warehouse/123456/cutting-photos/' + 'a'.repeat(32) + '?politon=1'],
+    ['GET', '/v1/warehouse/123456/cutting-photos?folder=other'],
+    ['DELETE', '/v1/warehouse/123456/cutting-photos/123456_' + 'a'.repeat(32) + '.jpg'],
     ['POST', '/gn-spispost-add'],
     ['DELETE', '/v1/suppliers/42/documents/01.12.2026_6856.pdf'],
     ['GET', '/v1/device-events'],
